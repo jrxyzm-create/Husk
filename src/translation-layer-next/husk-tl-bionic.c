@@ -697,6 +697,8 @@ static long bionic_syscall(long num, long a1, long a2, long a3, long a4, long a5
 static int bionic_fork(void) { tl_set_guest_errno(38); return -1; }
 static int bionic_execv(const char *p, char *const a[]) { (void)p; (void)a; tl_set_guest_errno(38); return -1; }
 static int bionic_execve(const char *p, char *const a[], char *const e[]) { (void)p; (void)a; (void)e; tl_set_guest_errno(38); return -1; }
+/* What a spawn is prepared with is accepted and forgotten: the spawn itself answers ENOSYS below. */
+static int bionic_spawn_setup(void) { return 0; }
 /* posix_spawn reports its error as the return value */
 static int bionic_posix_spawn(void *pid, const char *p, const void *fa, const void *at, char *const a[], char *const e[]) { (void)pid; (void)p; (void)fa; (void)at; (void)a; (void)e; return 38; }
 static int bionic_waitpid(int pid, int *st, int opt) { (void)pid; (void)st; (void)opt; tl_set_guest_errno(10); return -1; }
@@ -929,6 +931,11 @@ const tl_bionic_entry tl_tab_core[] = {
     TL_WRAP("vfork", bionic_fork),
     TL_WRAP("posix_spawn", bionic_posix_spawn),
     TL_WRAP("posix_spawnp", bionic_posix_spawn),
+    TL_WRAP("posix_spawn_file_actions_init", bionic_spawn_setup), TL_WRAP("posix_spawn_file_actions_destroy", bionic_spawn_setup),
+    TL_WRAP("posix_spawn_file_actions_adddup2", bionic_spawn_setup), TL_WRAP("posix_spawn_file_actions_addopen", bionic_spawn_setup),
+    TL_WRAP("posix_spawn_file_actions_addclose", bionic_spawn_setup), TL_WRAP("posix_spawnattr_init", bionic_spawn_setup),
+    TL_WRAP("posix_spawnattr_destroy", bionic_spawn_setup), TL_WRAP("posix_spawnattr_setflags", bionic_spawn_setup),
+    TL_WRAP("posix_spawnattr_setpgroup", bionic_spawn_setup),
     TL_WRAP("execv", bionic_execv),
     TL_WRAP("execve", bionic_execve),
     TL_WRAP("waitpid", bionic_waitpid),

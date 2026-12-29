@@ -1087,6 +1087,34 @@ static void b_rewinddir(void *dp)
     if (g->dir) rewinddir(g->dir); else g->pos = 0;
     pthread_mutex_unlock(&g->lock);
 }
+static long b_telldir(void *dp)
+{
+    guest_dir *g = dp;
+    pthread_mutex_lock(&g->lock);
+    long at = g->dir ? telldir(g->dir) : (long)g->pos;
+    pthread_mutex_unlock(&g->lock);
+    return at;
+}
+static void b_seekdir(void *dp, long at)
+{
+    guest_dir *g = dp;
+    pthread_mutex_lock(&g->lock);
+    if (g->dir) seekdir(g->dir, at); else g->pos = at < 0 ? 0 : (size_t)at;
+    pthread_mutex_unlock(&g->lock);
+}
+/* memfd_create: an unnamed file, as ASharedMemory makes one. MFD_CLOEXEC is bionic's 1; sealing does not exist here. */
+static int b_memfd_create(const char *name, unsigned flags)
+{
+    (void)name;
+    const char *tmp = getenv("TMPDIR");
+    char path[1024];
+    snprintf(path, sizeof(path), "%s/memfd.XXXXXX", tmp && tmp[0] ? tmp : "/tmp");
+    TL_ERRNO_BEGIN();
+    int fd = mkstemp(path);
+    if (fd >= 0) { unlink(path); if (flags & 1) fcntl(fd, F_SETFD, FD_CLOEXEC); }
+    TL_ERRNO_END();
+    return fd;
+}
 static int b_readdir_r(void *dp, guest_dirent *entry, guest_dirent **result)
 {
     guest_dir *g = dp;
@@ -2160,7 +2188,7 @@ const tl_bionic_entry tl_tab_io[] = {
     TL_WRAP("__umask_chk", b___umask_chk), TL_WRAP("sendfile", b_sendfile), TL_WRAP("sendfile64", b_sendfile),
     TL_WRAP("stat", b_stat), TL_WRAP("fstatat", b_fstatat), TL_WRAP("fstatat64", b_fstatat), TL_WRAP("lstat", b_lstat), TL_WRAP("fstat", b_fstat), TL_WRAP("lstat64", b_lstat), TL_WRAP("fstat64", b_fstat), TL_WRAP("statfs", b_statfs), TL_WRAP("statfs64", b_statfs), TL_WRAP("fstatfs", b_fstatfs), TL_WRAP("fstatfs64", b_fstatfs),
     TL_WRAP("fcntl", b_fcntl), TL_WRAP("ioctl", b_ioctl),
-    TL_WRAP("scandir", b_scandir), TL_WRAP("alphasort", b_alphasort), TL_WRAP("versionsort", b_alphasort), TL_WRAP("opendir", b_opendir), TL_WRAP("fdopendir", b_fdopendir), TL_WRAP("dirfd", b_dirfd), TL_WRAP("rewinddir", b_rewinddir), TL_WRAP("readdir", b_readdir), TL_WRAP("closedir", b_closedir),
+    TL_WRAP("scandir", b_scandir), TL_WRAP("alphasort", b_alphasort), TL_WRAP("versionsort", b_alphasort), TL_WRAP("opendir", b_opendir), TL_WRAP("fdopendir", b_fdopendir), TL_WRAP("dirfd", b_dirfd), TL_WRAP("rewinddir", b_rewinddir), TL_WRAP("telldir", b_telldir), TL_WRAP("seekdir", b_seekdir), TL_WRAP("memfd_create", b_memfd_create), TL_WRAP("readdir", b_readdir), TL_WRAP("closedir", b_closedir),
     TL_WRAP("readdir_r", b_readdir_r), TL_WRAP("readdir64_r", b_readdir_r),
     TL_WRAP("mmap", b_mmap), TL_WRAP("mmap64", b_mmap), TL_WRAP("readdir64", b_readdir), TL_WRAP("munmap", b_munmap), TL_WRAP("mprotect", b_mprotect), TL_WRAP("madvise", b_madvise),
     TL_WRAP("mremap", b_mremap),
