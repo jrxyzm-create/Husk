@@ -67,6 +67,11 @@ final class IncomingFiles: ObservableObject {
             + (ps4.isEmpty ? "" : "; \(ps4.count) PS4 game folder(s)") + (packages.isEmpty ? "" : "; \(packages.count) package(s)"))
         guard !wanted.isEmpty else {
             HuskLog.log("ui", "incoming: nothing among these is an APK, a bundle, or an OBB")
+            if ps4.isEmpty && packages.isEmpty {
+                AndroidHost.shared.say("Nothing to import",
+                    "Husk takes .apk, .xapk, .apkm, .apks and .obb files. Picked: "
+                        + urls.map(\.lastPathComponent).joined(separator: ", "), good: false)
+            }
             return
         }
         take(wanted) { self.waiting += $0 }
@@ -197,6 +202,7 @@ final class IncomingFiles: ObservableObject {
         preparing = urls.count == 1 ? "Preparing \(urls[0].lastPathComponent)…" : "Preparing \(urls.count) files…"
         Task.detached(priority: .userInitiated) {
             var copies: [URL] = []
+            var failed: [String] = []
             for url in urls {
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -211,11 +217,15 @@ final class IncomingFiles: ObservableObject {
                     HuskLog.log("ui", "took in \(url.lastPathComponent)")
                 } catch {
                     HuskLog.log("ui", "could not take in \(url.lastPathComponent): \(error.localizedDescription)")
+                    failed.append("\(url.lastPathComponent): \(error.localizedDescription)")
                 }
             }
             await MainActor.run {
                 self.preparing = nil
                 HuskLog.log("ui", "took in \(copies.count) of \(urls.count)")
+                if !failed.isEmpty {
+                    AndroidHost.shared.say("Couldn't import", failed.joined(separator: "\n"), good: false)
+                }
                 if !copies.isEmpty { then(copies) }
             }
         }

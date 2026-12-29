@@ -60,7 +60,14 @@ struct ImportView: View {
             Text(UIDevice.current.userInterfaceIdiom == .pad ? "Drop an APK file here" : "Pick an APK from Files")
                 .font(.system(size: 15)).foregroundStyle(Console.textDim)
             if UIDevice.current.userInterfaceIdiom == .pad { Text("or").font(.system(size: 13)).foregroundStyle(Console.textDim) }
-            Button { dismiss(); router.addSomething() } label: {
+            // The picker goes over this sheet, which closes once something is picked: closing it and presenting
+            // at the same moment put the picker on a sheet on its way out, and took the picker with it.
+            Button {
+                HuskFilePicker.present(types: [.item, .folder]) { urls in
+                    dismiss()
+                    IncomingFiles.shared.receive(urls)
+                }
+            } label: {
                 Text("Select File").font(.system(size: 16, weight: .semibold)).foregroundStyle(.white)
                     .padding(.horizontal, 28).frame(height: 44)
                     .background(Console.raised, in: RoundedRectangle(cornerRadius: 12, style: .continuous))
