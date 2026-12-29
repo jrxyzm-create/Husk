@@ -168,6 +168,9 @@ static int b_sem_named(void) { tl_set_guest_errno(G_ENOSYS); return -1; }
 static int b_eof(void) { return -1; }       /* EOF, and WEOF */
 static char *b_gets(char *s) { (void)s; return NULL; }
 
+/* an app has no /etc/group to read */
+static void *b_no_group(void) { return NULL; }
+
 /* ------------------------------------------------------------------- math */
 
 static float b_j0f(float x) { return (float)j0(x); }
@@ -184,6 +187,7 @@ static float b_scalbf(float x, float e) { return x * exp2f(e); }
 const tl_bionic_entry tl_tab_more[] = {
     TL_WRAP("iconv_open", b_iconv_open), TL_WRAP("iconv", b_iconv), TL_WRAP("iconv_close", b_iconv_close),
     TL_WRAP("sem_open", b_sem_open), TL_WRAP("sem_close", b_sem_named), TL_WRAP("sem_unlink", b_sem_named),
+    TL_WRAP("getgrnam", b_no_group), TL_WRAP("getgrgid", b_no_group),
     TL_WRAP("getchar", b_eof), TL_WRAP("getchar_unlocked", b_eof), TL_WRAP("getwchar", b_eof),
     TL_WRAP("scanf", b_eof), TL_WRAP("vscanf", b_eof), TL_WRAP("gets", b_gets),
     TL_DIRECT(getopt), TL_DIRECT(getopt_long_only), TL_DATA("opterr", &opterr), TL_DATA("optopt", &optopt),
