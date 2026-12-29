@@ -198,6 +198,14 @@ static void *heartbeat_thread(void *arg)
  * manifest with a leading dot (or with no dot) belongs to the app's package.
  */
 static uint32_t rd32(const uint8_t *p);
+static bool java_keeps_gles(const char *apk)
+{
+    tl_zip z; char err[160];
+    if (!tl_zip_open(&z, apk, err, sizeof(err))) return true;
+    bool keep = tl_zip_find(&z, "lib/arm64-v8a/libunity.so") || tl_zip_find(&z, "lib/arm64-v8a/libflutter.so");
+    tl_zip_close(&z);
+    return keep;
+}
 static uint16_t rd16(const uint8_t *p);
 static bool pool_string(const uint8_t *pool, size_t pool_size, uint32_t index, char *out, size_t n);
 static bool manifest_launcher_activity(const char *apk, const char *package, char *out, size_t cap)
@@ -350,6 +358,9 @@ static void *launch_thread(void *arg)
             if (pthread_create(&t, &at, java_boot, &ok) == 0) pthread_join(t, NULL);
             pthread_attr_destroy(&at);
         } else tl_log_line("java: no runtime folder given");
+        /* Apps that open libvulkan.so themselves get MoltenVK. Unity and Flutter apps on this path keep being told there is
+         * none, as before, so they go on drawing with OpenGL ES. */
+        if (A.vulkan[0] && !java_keeps_gles(A.apk)) tl_vk_configure(A.vulkan, NULL, 0);
         if (ok) {
             tl_audio_install();
             char fwres[1100];

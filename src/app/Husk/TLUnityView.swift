@@ -370,6 +370,8 @@ final class TLUnityUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
                 husk_java_set_insets(Int32(inset.left * k), Int32(inset.top * k), Int32(inset.right * k), Int32(inset.bottom * k), 0)
             }
             attachWebHost(fresh: true)
+            // For apps that draw with Vulkan from their own libraries: MoltenVK, as for SDL and Unreal.
+            if let fw = Bundle.main.privateFrameworksPath { husk_ue4_set_vulkan(fw + "/MoltenVK.framework/MoltenVK") }
             started = husk_java_launch(apk, dataDir, layerPtr, Int32(width), Int32(height), angle, ca)
         case .gamemaker: started = husk_gamemaker_launch(apk, dataDir, layerPtr, Int32(width), Int32(height), angle, ca)
         case .flutter:

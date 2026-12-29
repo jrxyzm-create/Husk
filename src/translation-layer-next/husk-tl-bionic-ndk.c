@@ -898,6 +898,8 @@ static int b_ASensor_getMinDelay(void *s) { (void)s; return 0; }
 static void *b_media_null(void) { tl_note_once("libmediandk: media decoding is not provided (returning NULL)"); return NULL; }
 static int b_media_err(void) { return MEDIA_ERR; }
 static int b_media_zero(void) { return 0; }
+static long b_media_minus1(void) { return -1; }           /* no sample */
+static const char *b_media_empty(void) { return ""; }
 /* a media format to fill in (players and encoders build one before configuring a codec, which then fails as no codec is here) */
 static void *b_AMediaFormat_new(void) { return calloc(1, 64); }
 static void b_media_noop(void) {}
@@ -1155,7 +1157,10 @@ const tl_bionic_entry tl_tab_ndk[] = {
     MEDIA_ERRF("AMediaExtractor_readSampleData"), MEDIA_ERRF("AMediaExtractor_getSampleTime"), MEDIA_ERRF("AMediaExtractor_getSampleTrackIndex"),
     TL_WRAP("AMediaExtractor_getTrackCount", b_media_zero), MEDIA_ERRF("AMediaFormat_delete"), MEDIA_ERRF("AMediaFormat_getFloat"),
     MEDIA_ERRF("AMediaFormat_getInt32"), MEDIA_ERRF("AMediaFormat_getInt64"), MEDIA_ERRF("AMediaFormat_getString"),
-    MEDIA_ERRF("AMediaFormat_setInt32"), TL_WRAP("AMediaFormat_new", b_AMediaFormat_new), TL_WRAP("AMediaFormat_setInt64", b_media_noop),
+    MEDIA_ERRF("AMediaFormat_setInt32"), MEDIA_ERRF("AMediaCodec_setAsyncNotifyCallback"),
+    MEDIA_ERRF("AMediaExtractor_unselectTrack"), TL_WRAP("AMediaExtractor_getSampleFlags", b_media_zero),
+    TL_WRAP("AMediaExtractor_getSampleSize", b_media_minus1), TL_WRAP("AMediaFormat_getRect", b_media_zero),
+    TL_WRAP("AMediaFormat_toString", b_media_empty), TL_WRAP("AMediaFormat_new", b_AMediaFormat_new), TL_WRAP("AMediaFormat_setInt64", b_media_noop),
     TL_WRAP("AMediaFormat_setFloat", b_media_noop), TL_WRAP("AMediaFormat_setDouble", b_media_noop), TL_WRAP("AMediaFormat_setString", b_media_noop),
     TL_WRAP("AMediaFormat_setBuffer", b_media_noop), TL_WRAP("AMediaFormat_setSize", b_media_noop),
     MEDIA_DATA(AMEDIAFORMAT_KEY_BIT_RATE), MEDIA_DATA(AMEDIAFORMAT_KEY_I_FRAME_INTERVAL), MEDIA_DATA(AMEDIAFORMAT_KEY_MAX_INPUT_SIZE),
