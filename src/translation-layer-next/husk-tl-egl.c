@@ -1,6 +1,8 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 #define _DARWIN_C_SOURCE
 #include "husk-tl-egl.h"
+#include "husk-tl-pacer.h"
+#include <time.h>
 
 #include <dlfcn.h>
 #include <pthread.h>
@@ -425,6 +427,19 @@ static void tex_swap(EGLDisplay d, EGLSurface s, void *win)
     a_glBindFramebuffer(0x8CA8, (unsigned)old_fb);
     tl_nwindow_post(win, buf, w, h, true);
 }
+static _Atomic int g_frame_limit;
+void tl_egl_set_frame_limit(int fps) { atomic_store(&g_frame_limit, fps); }
+static void limit_frame_rate(void)
+{
+    static __thread uint64_t next;
+    int fps = atomic_load(&g_frame_limit);
+    if (fps <= 0) return;
+    struct timespec t;
+    clock_gettime(CLOCK_MONOTONIC, &t);
+    uint64_t wait = tl_pacer_wait(&next, (uint64_t)t.tv_sec * 1000000000ull + (uint64_t)t.tv_nsec, fps);
+    if (wait) nanosleep(&(struct timespec){ 0, (long)wait }, NULL);
+}
+
 static EGLBoolean w_eglSwapBuffers(EGLDisplay d, EGLSurface s)
 {
     void *texwin = tex_window_of(s);
@@ -450,6 +465,7 @@ static EGLBoolean w_eglSwapBuffers(EGLDisplay d, EGLSurface s)
         fprintf(stderr, "egl: calls so far, by function: %s\n", hist);
     }
     if (E.frame_dir[0] && (n % (unsigned long)E.frame_every == 0 || n <= 3)) save_frame(d, s, n);
+    limit_frame_rate();
     return E.frame_dir[0] ? EGL_TRUE : a_eglSwapBuffers(d, s);
 }
 

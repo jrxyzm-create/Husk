@@ -336,9 +336,13 @@ final class TLUnityUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
             husk_native_set_system_files(sys + "/cacerts", sys)
         }
         husk_native_set_extra_fonts(CJKFonts.directory.path)
+        let settings = TLAppSettings.load(((dataDir as NSString).deletingLastPathComponent as NSString).lastPathComponent)
+        husk_native_set_frame_limit(settings.limitFrameRate ? 30 : 0)
         let started: Bool
         switch engine {
         case .sdl:
+            TLUnityUIView.installSDLFilePicker()
+            husk_sdl_set_launch_arguments(settings.launchArguments)
             // The notch and the rounded corners, in the surface's pixels: the game keeps its controls out of them.
             if let inset = windowed ? UIEdgeInsets.zero : window?.safeAreaInsets {
                 let k = contentScaleFactor
@@ -606,22 +610,49 @@ final class TLUnityUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
         husk_java_set_document_picker { mimeTypes, multiple in
             let types = TLUnityUIView.contentTypes(mimeTypes.map { String(cString: $0) } ?? "*/*")
             DispatchQueue.main.async {
-                HuskFilePicker.present(types: types, multiple: multiple != 0, asCopy: true, onPick: { urls in
-                    // copies in a folder of their own: the app reads them by path, long after the picker's access ends
-                    let dir = FileManager.default.temporaryDirectory.appendingPathComponent("picked/\(UUID().uuidString)", isDirectory: true)
-                    try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                    var paths: [String] = []
-                    for url in urls {
-                        let scoped = url.startAccessingSecurityScopedResource()
-                        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
-                        let dest = dir.appendingPathComponent(url.lastPathComponent)
-                        do { try FileManager.default.copyItem(at: url, to: dest); paths.append(dest.path) }
-                        catch { HuskLog.log("tl", "java: could not copy the picked \(url.lastPathComponent): \(error.localizedDescription)") }
-                    }
-                    TLUnityUIView.answerDocumentPicker(paths)
-                }, onCancel: { TLUnityUIView.answerDocumentPicker([]) })
+                TLUnityUIView.pickFiles(types: types, multiple: multiple != 0) { TLUnityUIView.answerDocumentPicker($0) }
             }
         }
+    }
+
+    /// SDL games asking for their files (SDL_ShowOpenFileDialog).
+    static func installSDLFilePicker() {
+        husk_sdl_set_file_picker { multiple in
+            DispatchQueue.main.async {
+                TLUnityUIView.pickFiles(types: [.item], multiple: multiple != 0) { paths in
+                    let c = paths.map { strdup($0) }
+                    defer { c.forEach { free($0) } }
+                    var ptrs = c.map { UnsafePointer<CChar>($0) }
+                    ptrs.withUnsafeMutableBufferPointer { husk_sdl_files_picked($0.baseAddress, Int32(paths.count)) }
+                }
+            }
+        }
+    }
+
+    private static var pickRequest = 0
+
+    /// Shows the picker and hands `answer` the paths of copies of what was chosen (none: cancelled). A request that a newer one
+    /// replaced is not answered: its "cancelled" would reach the game as the answer to the newer one.
+    private static func pickFiles(types: [UTType], multiple: Bool, answer: @escaping ([String]) -> Void) {
+        pickRequest += 1
+        let request = pickRequest
+        HuskFilePicker.present(types: types, multiple: multiple, asCopy: true, onPick: { urls in
+            guard request == pickRequest else { return }
+            // copies in a folder of their own: the app reads them by path, long after the picker's access ends
+            let dir = FileManager.default.temporaryDirectory.appendingPathComponent("picked/\(UUID().uuidString)", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            var paths: [String] = []
+            for url in urls {
+                let scoped = url.startAccessingSecurityScopedResource()
+                defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+                let dest = dir.appendingPathComponent(url.lastPathComponent)
+                do { try FileManager.default.copyItem(at: url, to: dest); paths.append(dest.path) }
+                catch { HuskLog.log("tl", "could not copy the picked \(url.lastPathComponent): \(error.localizedDescription)") }
+            }
+            answer(paths)
+        }, onCancel: {
+            if request == pickRequest { answer([]) }
+        })
     }
 
     /// The picker's answer to the Java app (no paths: it was cancelled).

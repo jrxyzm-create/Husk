@@ -66,7 +66,11 @@ enum HuskFilePicker {
             previous.replace()
             live = nil
             if let shown = previous.picker, shown.presentingViewController != nil {
-                shown.dismiss(animated: false)
+                // The next sheet cannot go up until this one is gone: UIKit drops it without a word.
+                shown.dismiss(animated: false) {
+                    present(types: types, multiple: multiple, asCopy: asCopy, onPick: onPick, onFail: onFail, onCancel: onCancel)
+                }
+                return
             }
         }
         // Files and folders in one sheet: iOS 27 never delivers the pick. Folders cannot be copied.
@@ -78,13 +82,26 @@ enum HuskFilePicker {
         let coordinator = Coordinator(picker: picker, onPick: onPick, onCancel: onCancel)
         picker.delegate = coordinator
         live = coordinator
-        guard HuskTop.controller() != nil else {
+        show(picker, for: coordinator, onFail: onFail, attempts: 10)
+    }
+
+    /// A screen that is still putting something away refuses a new sheet, so wait for it rather than lose the request.
+    private static func show(_ picker: UIDocumentPickerViewController, for coordinator: Coordinator,
+                             onFail: ((String) -> Void)?, attempts: Int) {
+        guard live === coordinator else { return }
+        let presenter = HuskTop.controller()
+        if let presenter, presenter.presentedViewController == nil {
+            HuskTop.present(picker)
+        } else if attempts > 0 {
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+                show(picker, for: coordinator, onFail: onFail, attempts: attempts - 1)
+            }
+        } else {
+            HuskLog.log("ui", "file picker: no screen to show it on")
             live = nil
             onFail?("There is no screen to show the file picker on.")
-            onCancel?()
-            return
+            coordinator.replace()
         }
-        HuskTop.present(picker)
     }
 
     private static func clear(_ coordinator: Coordinator) {

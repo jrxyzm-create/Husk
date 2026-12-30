@@ -4,6 +4,10 @@ Unofficial fork of [Husk](https://github.com/Leviidev/Husk) 3.5.1 by Leviidev an
 
 - Added missing bionic libc/libm calls, pthread barriers and spin locks, C11 threads, iconv and others
 - MoltenVK (Vulkan) set up for apps on the Java and NativeActivity launch paths
+- SDL games can open the system file picker (SDL_ShowOpenFileDialog), which did nothing before; saving and folders are not supported
+- The file picker no longer cancels its own newer request, and waits for the screen to be free before showing
+- Per-game settings: 30 FPS limit (OpenGL ES games) and launch arguments (SDL games)
+- Split Unity and Flutter apps on the Java path stay on OpenGL ES
 - The APK scanner no longer reports libraries it did not analyse as ok
 
 No game has been verified to run better with these changes. JIT is needed as in upstream Husk.

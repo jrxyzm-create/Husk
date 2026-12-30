@@ -128,6 +128,14 @@ int husk_apk_split_required(const char *apk);
 /* Soft keyboard for an SDL game: the handler is told 1 = show, 2 = hide; typed text goes in with husk_sdl_commit_text, Backspace (67) and Enter (66) with husk_sdl_key. */
 void husk_sdl_set_keyboard_handler(void (*handler)(int action));
 void husk_sdl_commit_text(const char *utf8);
+/* SDL_ShowOpenFileDialog: the handler is told to show the system's picker; the answer (no paths: cancelled) goes back with
+ * husk_sdl_files_picked. */
+void husk_sdl_set_file_picker(void (*pick)(int multiple));
+void husk_sdl_files_picked(const char *const *paths, int n);
+/* Arguments for an SDL game's main(), space-separated. Before the launch call. */
+void husk_sdl_set_launch_arguments(const char *args);
+/* At most this many frames a second from OpenGL ES games (0: no limit). Any time. */
+void husk_native_set_frame_limit(int fps);
 void husk_sdl_key(int keycode, int down);
 /* Soft keyboard for a cocos2d-x game. The handler is told (on the game's GL thread) 0 = toggle, 1 = show, 2 = hide. */
 void husk_cocos_set_keyboard_handler(void (*handler)(int action));

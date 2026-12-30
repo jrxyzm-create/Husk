@@ -95,6 +95,10 @@ struct TLAppSettings: Codable, Equatable {
     var geode = false
     /// Java apps that draw in their own window (Ren'Py games): each frame is shown before the next is drawn.
     var frameSync = false
+    /// At most 30 frames a second (OpenGL ES games): less heat, and steadier than a rate that swings.
+    var limitFrameRate = false
+    /// SDL games only: what their main() is given.
+    var launchArguments = ""
 
     init() {}
 
@@ -112,6 +116,8 @@ struct TLAppSettings: Codable, Equatable {
         haptics = try c.decodeIfPresent(Bool.self, forKey: .haptics) ?? true
         geode = try c.decodeIfPresent(Bool.self, forKey: .geode) ?? false
         frameSync = try c.decodeIfPresent(Bool.self, forKey: .frameSync) ?? false
+        limitFrameRate = try c.decodeIfPresent(Bool.self, forKey: .limitFrameRate) ?? false
+        launchArguments = try c.decodeIfPresent(String.self, forKey: .launchArguments) ?? ""
         window = try c.decodeIfPresent(WindowMode.self, forKey: .window) ?? .auto
     }
 
@@ -218,6 +224,20 @@ struct TLAppSettingsView: View {
             } footer: {
                 Text("The game starts with nothing over it: no bar, no controller, no readout. Tap with three fingers at once to bring "
                    + "the bar back, and again to hide it. The Hide button in the bar does the same while playing.")
+            }
+
+            Section {
+                Toggle("Limit to 30 FPS", isOn: $settings.limitFrameRate)
+                if app.screenEngine == .sdl {
+                    TextField("Launch arguments", text: $settings.launchArguments)
+                        .autocorrectionDisabled()
+                        .textInputAutocapitalization(.never)
+                }
+            } header: {
+                Text("Engine")
+            } footer: {
+                Text("The limit keeps the iPad cooler in heavy games. It works for games that draw with OpenGL ES, not Vulkan. "
+                   + "Applies the next time the game starts.")
             }
 
             if app.screenEngine == .java, app.report?.engine != "libGDX" {

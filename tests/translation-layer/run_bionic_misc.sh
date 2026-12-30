@@ -16,3 +16,5 @@ cc -std=gnu11 -O2 -Wall -Wextra -Werror -I"$SRC" -o "$OUT/bionic_c11_test" \
 cc -std=gnu11 -O2 -Wall -Wextra -Werror -I"$SRC" -o "$OUT/bionic_more_test" \
     "$HERE/bionic_more_test.c" "$SRC/husk-tl-bionic-more.c" -lm
 "$OUT/bionic_more_test"
+cc -std=gnu11 -O2 -Wall -Wextra -Werror -I"$SRC" -o "$OUT/pacer_test" "$HERE/pacer_test.c"
+"$OUT/pacer_test"

@@ -68,6 +68,20 @@ void tl_sdl_set_keyboard_handler(void (*fn)(int action)) { g_kbd = fn; }
 static void A_showTextInput(tl_jcall *c) { if (getenv("TL_SDL_TRACE")) tl_log_line("sdl: showTextInput"); if (g_kbd) g_kbd(1); c->ret = vz(1); }
 static void A_sendMessage(tl_jcall *c) { if (c->args[0].i == 3 /* COMMAND_TEXTEDIT_HIDE */ && g_kbd) g_kbd(2); c->ret = vz(1); }
 static void A_false(tl_jcall *c) { c->ret = vz(0); }
+/* SDL_ShowOpenFileDialog / ShowOpenFolderDialog arrive as showFileDialog(filters, many, forWrite, request). Opening files goes
+ * to the system's picker; saving is still refused, which SDL reports to the game as an error. */
+static void (*g_pick_files)(int multiple);
+static _Atomic int g_pick_request = -1;
+void tl_sdl_set_file_picker(void (*pick)(int multiple)) { g_pick_files = pick; }
+static void A_showFileDialog(tl_jcall *c)
+{
+    bool many = c->args[1].i != 0, write = c->args[2].i != 0;
+    tl_log_line("sdl: the game asks for %s", write ? "a place to save (not supported)" : many ? "files" : "a file");
+    if (write || !g_pick_files) { c->ret = vz(0); return; }
+    atomic_store(&g_pick_request, c->args[3].i);
+    g_pick_files(many);
+    c->ret = vz(1);
+}
 static void A_true(tl_jcall *c) { c->ret = vz(1); }
 /* Dungeon Crawl's own addition to SDLActivity: the shorter side of the display in pixels, which it scales its interface by. */
 static void A_refDisplaySize(tl_jcall *c) { c->ret = vi(S.cfg.width < S.cfg.height ? S.cfg.width : S.cfg.height); }
@@ -421,7 +435,7 @@ static const tl_jhle k_hle[] = {
     M_(SDLA, "createCustomCursor", "([IIIII)I", A_zero),
     M_(SDLA, "setCustomCursor", "(I)Z", A_false),
     M_(SDLA, "setSystemCursor", "(I)Z", A_false),
-    M_(SDLA, "showFileDialog", "([Ljava/lang/String;ZZI)Z", A_false),
+    M_(SDLA, "showFileDialog", "([Ljava/lang/String;ZZI)Z", A_showFileDialog),
     M_(SDLA, "openFileDescriptor", "(Ljava/lang/String;Ljava/lang/String;)I", A_minus1),
     M_("java/lang/ClassLoader", "findClass", "(Ljava/lang/String;)Ljava/lang/Class;", CL_findClass),
     M_("java/lang/ClassLoader", "loadClass", "(Ljava/lang/String;)Ljava/lang/Class;", CL_findClass),
@@ -997,6 +1011,18 @@ void tl_sdl_commit_text(const char *utf8)
     void (*commit)(void *, void *, void *, int) = find_native("org/libsdl/app/SDLInputConnection", "nativeCommitText", "(Ljava/lang/String;I)V");
     if (commit) commit(tl_jni_env(), tl_jni_class_object("org/libsdl/app/SDLInputConnection"), tl_jni_new_string(utf8), 1);
 }
+void tl_sdl_files_picked(const char *const *paths, int n)
+{
+    int request = atomic_exchange(&g_pick_request, -1);
+    if (request < 0) return;
+    void (*answer)(void *, void *, int, void *, int) = find_native(SDLA, "onNativeFileDialog", "(I[Ljava/lang/String;I)V");
+    if (!answer) { tl_log_line("sdl: the game's SDL has no onNativeFileDialog"); return; }
+    jobj *list = tl_jni_new_obj_array(tl_jni_class("java/lang/String"), (uint32_t)n);
+    list->cls = tl_jni_class("[Ljava/lang/String;");
+    for (int i = 0; i < n; i++) list->oarr.v[i] = tl_jni_new_string(paths[i]);
+    answer(tl_jni_env(), tl_jni_class_object(SDLA), request, list, -1);   /* -1: no filter was chosen; an empty list: cancelled */
+}
+
 void tl_sdl_key(int android_keycode, bool down)
 {
     void (*fn)(void *, void *, int) = find_native(SDLA, down ? "onNativeKeyDown" : "onNativeKeyUp", "(I)V");

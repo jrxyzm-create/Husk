@@ -621,6 +621,11 @@ void husk_native_add_package(const char *apk)
         tl_ld_queue_split(apk);
     }
 }
+void tl_egl_set_frame_limit(int fps);
+void husk_native_set_frame_limit(int fps) { tl_egl_set_frame_limit(fps); }
+void husk_sdl_set_file_picker(void (*pick)(int multiple)) { tl_sdl_set_file_picker(pick); }
+void husk_sdl_files_picked(const char *const *paths, int n) { if (atomic_load(&A.state) == HUSK_UNITY_RUNNING && A.engine == ENGINE_SDL) tl_sdl_files_picked(paths, n); }
+void husk_sdl_set_launch_arguments(const char *args) { tl_sdl_set_arguments(args); }
 void husk_sdl_set_safe_insets(int left, int top, int right, int bottom) { tl_sdl_set_safe_insets(left, top, right, bottom); }
 int husk_sdl_apk_is_portrait(const char *apk) { return tl_sdl_manifest_portrait(apk) ? 1 : 0; }
 int husk_apk_orientation(const char *apk) { return tl_manifest_orientation(apk); }

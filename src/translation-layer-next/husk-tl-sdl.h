@@ -43,6 +43,8 @@ void tl_sdl_mouse(int phase, float x, float y);
 void tl_sdl_set_keyboard_handler(void (*handler)(int action));
 void tl_sdl_commit_text(const char *utf8);
 void tl_sdl_key(int android_keycode, bool down);
+void tl_sdl_set_file_picker(void (*pick)(int multiple));
+void tl_sdl_files_picked(const char *const *paths, int n);
 
 /* The screen's safe-area insets (a notch, rounded corners) in surface pixels, as the activity would report them from its display cutout. */
 void tl_sdl_set_safe_insets(int left, int top, int right, int bottom);
