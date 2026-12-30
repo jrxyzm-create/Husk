@@ -3,12 +3,20 @@ name: Build IPA
 # Compiles the app on top of the prebuilt parts of an official Husk release.
 on:
   workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Publish a finished build as this pre-release (with from_run)
+        required: false
+      from_run:
+        description: Run id whose Husk-ipa artifact to publish; skips the build
+        required: false
 
 permissions:
   contents: read
 
 jobs:
   ipa:
+    if: ${{ !inputs.from_run }}
     runs-on: macos-26
     timeout-minutes: 60
     steps:
@@ -41,3 +49,23 @@ jobs:
         with:
           name: build-log
           path: /tmp/husk_ipa/build.log
+
+  release:
+    if: ${{ inputs.from_run && inputs.release_tag }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+      actions: read
+    env:
+      GH_TOKEN: ${{ github.token }}
+      TAG: ${{ inputs.release_tag }}
+      RUN: ${{ inputs.from_run }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Publish
+        run: |
+          gh run download "$RUN" -n Husk-ipa -D out
+          mv out/Husk.ipa "out/Husk-Enhanced-${TAG#v}.ipa"
+          sha=$(gh api "repos/$GITHUB_REPOSITORY/actions/runs/$RUN" --jq .head_sha)
+          gh release create "$TAG" out/*.ipa --target "$sha" --prerelease \
+            --title "Husk Enhanced ${TAG#v}" --notes-file docs/RELEASE_NOTES.md
