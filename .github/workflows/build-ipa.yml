@@ -5,7 +5,7 @@ on:
   workflow_dispatch:
     inputs:
       release_tag:
-        description: Publish a finished build as this pre-release (with from_run)
+        description: Publish as this pre-release when the build is done
         required: false
       from_run:
         description: Run id whose Husk-ipa artifact to publish; skips the build
@@ -51,7 +51,9 @@ jobs:
           path: /tmp/husk_ipa/build.log
 
   release:
-    if: ${{ inputs.from_run && inputs.release_tag }}
+    needs: ipa
+    # after a successful build, or for an earlier run's build named by from_run (the build job is then skipped)
+    if: ${{ !cancelled() && inputs.release_tag && (inputs.from_run || needs.ipa.result == 'success') }}
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -59,7 +61,7 @@ jobs:
     env:
       GH_TOKEN: ${{ github.token }}
       TAG: ${{ inputs.release_tag }}
-      RUN: ${{ inputs.from_run }}
+      RUN: ${{ inputs.from_run || github.run_id }}
     steps:
       - uses: actions/checkout@v4
       - name: Publish
