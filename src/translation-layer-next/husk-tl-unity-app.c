@@ -360,7 +360,10 @@ static void *launch_thread(void *arg)
         } else tl_log_line("java: no runtime folder given");
         /* Apps that open libvulkan.so themselves get MoltenVK. Unity and Flutter apps on this path keep being told there is
          * none, as before, so they go on drawing with OpenGL ES. */
-        if (A.vulkan[0] && !java_keeps_gles(A.apk)) tl_vk_configure(A.vulkan, NULL, 0);
+        bool gles = java_keeps_gles(A.apk);
+        /* a split install keeps its libraries in the other packages */
+        for (int i = 0; i < A.nextra; i++) if (java_keeps_gles(A.extra[i])) gles = true;
+        if (A.vulkan[0] && !gles) tl_vk_configure(A.vulkan, NULL, 0);
         if (ok) {
             tl_audio_install();
             char fwres[1100];

@@ -1,8 +1,15 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /* The added bionic entries: no name twice, and the ones Husk implements itself behave as bionic's do. */
 #include "husk-tl-bionic.h"
+#include <errno.h>
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
+#include <wchar.h>
+
+static int guest_errno;
+void tl_set_guest_errno(int e) { guest_errno = e; }
+int tl_errno_to_guest(int e) { return e == ERANGE ? 34 : e; }
 
 static void *find(const char *n)
 {
@@ -39,7 +46,12 @@ int main(void)
     qs(v, 3, sizeof(int), by, &dir);
     CHECK(v[0] == 3 && v[1] == 2 && v[2] == 1);
     void *(*ra)(void *, size_t, size_t) = (void *(*)(void *, size_t, size_t))find("reallocarray");
-    CHECK(ra(NULL, (size_t)-1, 2) == NULL);
+    CHECK(ra(NULL, (size_t)-1, 2) == NULL && guest_errno == 12);
+    intmax_t (*wi)(const wchar_t *, wchar_t **, int);
+    *(void **)&wi = find("wcstoimax");
+    guest_errno = 0;
+    CHECK(wi(L"42", NULL, 10) == 42 && guest_errno == 0);
+    CHECK(wi(L"99999999999999999999999999", NULL, 10) == INTMAX_MAX && guest_errno == 34);
     printf("%s\n", failures ? "FAILED" : "all passed");
     return failures != 0;
 }

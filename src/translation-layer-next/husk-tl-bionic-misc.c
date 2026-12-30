@@ -46,8 +46,21 @@ static void b_qsort_r(void *base, size_t n, size_t size, int (*cmp)(const void *
 static void *b_reallocarray(void *p, size_t n, size_t size)
 {
     size_t total;
-    if (__builtin_mul_overflow(n, size, &total)) { errno = ENOMEM; return NULL; }
-    return realloc(p, total);
+    if (__builtin_mul_overflow(n, size, &total)) { tl_set_guest_errno(ENOMEM); return NULL; }   /* ENOMEM is 12 on both */
+    void *r = realloc(p, total);
+    if (!r && total) tl_set_guest_errno(ENOMEM);
+    return r;
+}
+/* these two report overflow through errno, which the guest reads from its own copy */
+static intmax_t b_wcstoimax(const wchar_t *s, wchar_t **end, int base)
+{
+    TL_ERRNO_BEGIN(); intmax_t r = wcstoimax(s, end, base); TL_ERRNO_END();
+    return r;
+}
+static uintmax_t b_wcstoumax(const wchar_t *s, wchar_t **end, int base)
+{
+    TL_ERRNO_BEGIN(); uintmax_t r = wcstoumax(s, end, base); TL_ERRNO_END();
+    return r;
 }
 static wchar_t *b_wmempcpy(wchar_t *d, const wchar_t *s, size_t n) { return wmemcpy(d, s, n) + n; }
 static int b_get_nprocs(void) { return (int)sysconf(_SC_NPROCESSORS_ONLN); }
@@ -70,7 +83,7 @@ const tl_bionic_entry tl_tab_misc[] = {
     /* ctype.h, stdlib.h, inttypes.h */
     TL_DIRECT(isascii), TL_DIRECT(isdigit), TL_DIRECT(toascii),
     TL_DIRECT(ffs), TL_DIRECT(ffsl), TL_DIRECT(ffsll), TL_DIRECT(labs), TL_DIRECT(llabs),
-    TL_DIRECT(imaxabs), TL_DIRECT(imaxdiv), TL_DIRECT(wcstoimax), TL_DIRECT(wcstoumax),
+    TL_DIRECT(imaxabs), TL_DIRECT(imaxdiv), TL_WRAP("wcstoimax", b_wcstoimax), TL_WRAP("wcstoumax", b_wcstoumax),
     TL_DIRECT(drand48), TL_DIRECT(erand48), TL_DIRECT(jrand48), TL_DIRECT(mrand48), TL_DIRECT(nrand48),
     TL_DIRECT(lcong48), TL_DIRECT(seed48),
     /* string.h, wchar.h, search.h */
