@@ -34,7 +34,16 @@ jobs:
 
       - name: Tools
         run: |
-          brew install xcodegen qemu
+          if [ "$(uname -m)" = arm64 ]; then
+            brew install xcodegen qemu
+          else
+            # Homebrew has no ready-made qemu for Intel Macs and would compile it; only qemu-img is needed
+            curl -fsSL --retry 3 https://micro.mamba.pm/api/micromamba/osx-64/latest | tar -xj -C "$RUNNER_TEMP" bin/micromamba
+            "$RUNNER_TEMP/bin/micromamba" create -y -q -r "$RUNNER_TEMP/mm" -p "$RUNNER_TEMP/q" -c conda-forge qemu
+            "$RUNNER_TEMP/q/bin/qemu-img" --version
+            echo "$RUNNER_TEMP/q/bin" >> "$GITHUB_PATH"
+            brew install xcodegen
+          fi
           rustup target add aarch64-apple-ios
 
       - name: Prebuilt parts
