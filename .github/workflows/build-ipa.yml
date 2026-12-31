@@ -31,6 +31,8 @@ jobs:
           x=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
           if [ -n "$x" ]; then sudo xcode-select -s "$x"; fi
           xcodebuild -version
+          # the shader compiler is a separate download on some images
+          xcrun metal -v >/dev/null 2>&1 || xcodebuild -downloadComponent MetalToolchain
 
       - name: Tools
         run: |
