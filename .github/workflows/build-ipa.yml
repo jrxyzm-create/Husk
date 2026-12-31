@@ -7,6 +7,10 @@ on:
       release_tag:
         description: Publish as this pre-release when the build is done
         required: false
+      runner:
+        description: Which GitHub macOS machine builds (another pool when one has no free machines)
+        required: false
+        default: macos-26
       from_run:
         description: Run id whose Husk-ipa artifact to publish; skips the build
         required: false
@@ -17,10 +21,16 @@ permissions:
 jobs:
   ipa:
     if: ${{ !inputs.from_run }}
-    runs-on: macos-26
+    runs-on: ${{ inputs.runner || 'macos-26' }}
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+
+      - name: Newest Xcode 26 on this machine
+        run: |
+          x=$(ls -d /Applications/Xcode_26*.app 2>/dev/null | sort -V | tail -1)
+          if [ -n "$x" ]; then sudo xcode-select -s "$x"; fi
+          xcodebuild -version
 
       - name: Tools
         run: |
