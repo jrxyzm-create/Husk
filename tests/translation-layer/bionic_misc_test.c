@@ -47,6 +47,12 @@ int main(void)
     CHECK(v[0] == 3 && v[1] == 2 && v[2] == 1);
     void *(*ra)(void *, size_t, size_t) = (void *(*)(void *, size_t, size_t))find("reallocarray");
     CHECK(ra(NULL, (size_t)-1, 2) == NULL && guest_errno == 12);
+    int (*mo)(int, int), (*sns)(int, int);
+    *(void **)&mo = find("mallopt");
+    *(void **)&sns = find("setns");
+    CHECK(mo(-101, 0) == 1);
+    guest_errno = 0;
+    CHECK(sns(0, 0) == -1 && guest_errno == EPERM);
     intmax_t (*wi)(const wchar_t *, wchar_t **, int);
     *(void **)&wi = find("wcstoimax");
     guest_errno = 0;

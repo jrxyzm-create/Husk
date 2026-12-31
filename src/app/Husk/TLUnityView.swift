@@ -646,7 +646,12 @@ final class TLUnityUIView: UIView, UIKeyInput, UIGestureRecognizerDelegate {
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
                 let dest = dir.appendingPathComponent(url.lastPathComponent)
-                do { try FileManager.default.copyItem(at: url, to: dest); paths.append(dest.path) }
+                // the picker's copy is ours to move: a second copy of a disc image would need its size in free space again
+                do {
+                    do { try FileManager.default.moveItem(at: url, to: dest) }
+                    catch { try FileManager.default.copyItem(at: url, to: dest) }
+                    paths.append(dest.path)
+                }
                 catch { HuskLog.log("tl", "could not copy the picked \(url.lastPathComponent): \(error.localizedDescription)") }
             }
             answer(paths)

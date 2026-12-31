@@ -62,6 +62,10 @@ static uintmax_t b_wcstoumax(const wchar_t *s, wchar_t **end, int base)
     TL_ERRNO_BEGIN(); uintmax_t r = wcstoumax(s, end, base); TL_ERRNO_END();
     return r;
 }
+/* The allocator is the host's, with nothing to tune: say it was taken, as bionic does for a knob it accepts. */
+static int b_mallopt(int param, int value) { (void)param; (void)value; return 1; }
+/* No namespaces to join. */
+static int b_setns(int fd, int type) { (void)fd; (void)type; tl_set_guest_errno(EPERM); return -1; }
 static wchar_t *b_wmempcpy(wchar_t *d, const wchar_t *s, size_t n) { return wmemcpy(d, s, n) + n; }
 static int b_get_nprocs(void) { return (int)sysconf(_SC_NPROCESSORS_ONLN); }
 static int b_get_nprocs_conf(void) { return (int)sysconf(_SC_NPROCESSORS_CONF); }
@@ -83,7 +87,8 @@ const tl_bionic_entry tl_tab_misc[] = {
     /* ctype.h, stdlib.h, inttypes.h */
     TL_DIRECT(isascii), TL_DIRECT(isdigit), TL_DIRECT(toascii),
     TL_DIRECT(ffs), TL_DIRECT(ffsl), TL_DIRECT(ffsll), TL_DIRECT(labs), TL_DIRECT(llabs),
-    TL_DIRECT(imaxabs), TL_DIRECT(imaxdiv), TL_WRAP("wcstoimax", b_wcstoimax), TL_WRAP("wcstoumax", b_wcstoumax),
+    TL_DIRECT(imaxabs), TL_DIRECT(imaxdiv), TL_WRAP("mallopt", b_mallopt), TL_WRAP("setns", b_setns),
+    TL_WRAP("wcstoimax", b_wcstoimax), TL_WRAP("wcstoumax", b_wcstoumax),
     TL_DIRECT(drand48), TL_DIRECT(erand48), TL_DIRECT(jrand48), TL_DIRECT(mrand48), TL_DIRECT(nrand48),
     TL_DIRECT(lcong48), TL_DIRECT(seed48),
     /* string.h, wchar.h, search.h */
