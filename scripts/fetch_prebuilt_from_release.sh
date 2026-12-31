@@ -47,6 +47,9 @@ cp -R "$APP/java-runtime" "$ROOT/build/java-runtime"
 cp -R "$APP/android-system" "$ROOT/build/android-system"
 cp "$APP/vmlinuz-virt" "$APP/initramfs-virt" "$ROOT/guests/phase0/"
 cp "$APP"/pc-bios/*.rom "$BIOS/"
+# the two empty disks the app build makes with qemu-img, for a build machine that has none
+mkdir -p "$ROOT/build/seeds"
+cp "$APP/lineage-efi-vars-seed.fd" "$APP/lineage-vdb-seed.qcow2" "$ROOT/build/seeds/"
 bzip2 -c "$APP/edk2-aarch64-code.fd" > "$BIOS/edk2-aarch64-code.fd.bz2"
 
 # project.yml wants an xcframework; the release carries the plain framework.
