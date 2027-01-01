@@ -61,6 +61,7 @@ extern const tl_bionic_entry tl_tab_misc[];
 extern const tl_bionic_entry tl_tab_sync[];
 extern const tl_bionic_entry tl_tab_c11[];
 extern const tl_bionic_entry tl_tab_more[];
+extern const tl_bionic_entry tl_tab_posix[];
 const char *tl_bionic_alias(const char *name);
 void *tl_egl_resolve(const char *name);   /* husk-tl-egl.c: GLES by name, through ANGLE */
 void *tl_vk_resolve(const char *name);    /* husk-tl-vulkan.m: Vulkan by name, through MoltenVK */

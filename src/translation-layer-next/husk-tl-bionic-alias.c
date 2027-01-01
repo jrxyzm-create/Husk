@@ -10,6 +10,11 @@
 
 static const struct { const char *name, *target; } aliases[] = {
     { "alphasort64", "alphasort" },
+    { "lockf64", "lockf" }, { "preadv64", "preadv" }, { "pwritev64", "pwritev" }, { "timelocal", "mktime" },
+    { "fflush_unlocked", "fflush" }, { "fgetc_unlocked", "fgetc" }, { "fgets_unlocked", "fgets" }, { "fputc_unlocked", "fputc" },
+    { "fputs_unlocked", "fputs" }, { "fread_unlocked", "fread" }, { "fwrite_unlocked", "fwrite" }, { "feof_unlocked", "feof" },
+    { "ferror_unlocked", "ferror" }, { "clearerr_unlocked", "clearerr" }, { "fileno_unlocked", "fileno" },
+    { "putchar_unlocked", "putchar" },
     { "creat64", "creat" },
     { "fstatvfs64", "fstatvfs" },
     { "getrlimit64", "getrlimit" },
