@@ -1,5 +1,6 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import SwiftUI
+import UIKit
 import UniformTypeIdentifiers
 
 /// APKs handed to Husk from another app: the share sheet's "Husk" (or "Copy to Husk"), or "Open in Husk" from Files.
@@ -13,7 +14,9 @@ final class IncomingFiles: ObservableObject {
     static let shared = IncomingFiles()
 
     /// Files waiting for the person to say where they go.
-    @Published var waiting: [URL] = []
+    @Published var waiting: [URL] = [] {
+        didSet { if waiting.isEmpty { IncomingPrompt.hide() } else { IncomingPrompt.show() } }
+    }
     /// Files meant for Android, held until Android is up to take them.
     @Published private(set) var forAndroid: [URL] = []
 
@@ -275,6 +278,59 @@ final class IncomingFiles: ObservableObject {
         if !waiting.isEmpty { HuskLog.log("ui", "discarded \(waiting.map(\.lastPathComponent))") }
         for url in waiting { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
         waiting = []
+    }
+}
+
+/// Puts the chooser on screen with UIKit, from whatever is in front. A SwiftUI `.sheet` on the root view was seen to be
+/// dropped without a word (iPadOS 27: the file was taken in and nothing asked), so the presentation is checked and retried.
+@MainActor
+enum IncomingPrompt {
+    private static weak var shown: UIViewController?
+    private static var waitingForScreen = false
+
+    static func show() {
+        guard shown == nil, !waitingForScreen else { return }
+        waitingForScreen = true
+        attempt(1)
+    }
+
+    static func hide() {
+        shown?.dismiss(animated: true)
+        shown = nil
+    }
+
+    private static func attempt(_ n: Int) {
+        // after the current update, so a picker or sheet that is leaving has started to
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+            guard !IncomingFiles.shared.waiting.isEmpty else { waitingForScreen = false; return }
+            if let presenter = HuskTop.controller(), presenter.presentedViewController == nil, presenter.view.window != nil {
+                let host = Host(rootView: IncomingChooser())
+                host.modalPresentationStyle = .formSheet
+                host.preferredContentSize = CGSize(width: 480, height: 400)
+                presenter.present(host, animated: true)
+                if host.presentingViewController != nil {
+                    shown = host
+                    waitingForScreen = false
+                    HuskLog.log("ui", "asking where to put \(IncomingFiles.shared.waiting.count) file(s)")
+                    return
+                }
+            }
+            if n == 1 || n % 10 == 0 {
+                let front = HuskTop.controller()
+                HuskLog.log("ui", "cannot ask where the files go yet: in front is "
+                    + "\(front.map { String(describing: type(of: $0)) } ?? "nothing"), over it "
+                    + "\(front?.presentedViewController.map { String(describing: type(of: $0)) } ?? "nothing")")
+            }
+            if n < 100 { attempt(n + 1) } else { waitingForScreen = false }
+        }
+    }
+
+    private final class Host: UIHostingController<IncomingChooser> {
+        override func viewDidDisappear(_ animated: Bool) {
+            super.viewDidDisappear(animated)
+            // swiped away: the same as Cancel
+            if isBeingDismissed, !IncomingFiles.shared.waiting.isEmpty { IncomingFiles.shared.discard() }
+        }
     }
 }
 

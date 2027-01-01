@@ -255,13 +255,6 @@ struct ContentView: View {
             let n = showcase.updates.count
             Text("Metadata for \(n) of your app\(n == 1 ? "" : "s") has been updated. Would you like to download the updates?")
         }
-        // An APK shared to Husk: where does it go? While a screen opened from an icon
-        // is up, that screen asks: this one's view is behind it.
-        .sheet(isPresented: Binding(get: { !incoming.waiting.isEmpty && springboard.surface == nil },
-                                    set: { if !$0 { incoming.discard() } })) {
-            IncomingChooser()
-                .huskDetents([.medium], dragIndicator: true)
-        }
         // APKs meant for Android wait until it can take them.
         .onChange(of: host.isReady) { ready in
             incoming.installForAndroidIfReady()

@@ -801,13 +801,6 @@ struct SpringboardRoute: View {
         // Turning JIT on is the one thing that cannot wait for the home screen: with
         // the root's copy stood down, the walkthrough presents from this screen.
         .sheet(isPresented: $jit.showSetup) { JITSetupFlow() }
-        // Where a picked or shared APK goes. A sheet asked for by the root would be
-        // asked for by a view this screen covers, so this screen asks instead.
-        .sheet(isPresented: Binding(get: { !incoming.waiting.isEmpty },
-                                    set: { if !$0 { incoming.discard() } })) {
-            IncomingChooser()
-                .huskDetents([.medium], dragIndicator: true)
-        }
     }
 }
 

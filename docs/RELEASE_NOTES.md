@@ -8,6 +8,7 @@ Unofficial fork of [Husk](https://github.com/Leviidev/Husk) 3.5.1 by Leviidev an
 - The file picker no longer cancels its own newer request, and waits for the screen to be free before showing
 - Per-game settings: 30 FPS limit (OpenGL ES games) and launch arguments (SDL games)
 - Split Unity and Flutter apps on the Java path stay on OpenGL ES
+- Adding an APK asks "Translation Layer / Android" again: on some iPads the file was taken in and the question never appeared
 - Picked files are moved rather than copied a second time, and mallopt and setns are provided
 - The APK scanner no longer reports libraries it did not analyse as ok
 
