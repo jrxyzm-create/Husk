@@ -150,7 +150,7 @@ enum TLAppStartup {
                      progress: @escaping @MainActor (String?) -> Void,
                      fail: @escaping @MainActor (String) -> Void,
                      started: @escaping @MainActor () -> Void) {
-        if JITLess.enabled, SigningCertificate.credentials() != nil {
+        if JITLess.enabled, !Launcher.jitOn, SigningCertificate.credentials() != nil {
             progress("Preparing for JIT-less mode…")
             Task {
                 do {

@@ -106,10 +106,15 @@ enum JITLess {
         }.value
     }
 
-    /// Before a game starts: no executable memory is made in this run (even when JIT is on, so the test is real), and libraries
-    /// come from the dylibs. A library with no dylib cannot load, and the log says which one.
+    /// Before a game starts: with the setting on and no JIT, no executable memory is made in this run and libraries come from
+    /// the dylibs; a library with no dylib cannot load, and the log says which one. JIT that is on is used, whatever the setting
+    /// says: with the green badge showing, a game refused for want of JIT made no sense.
     static func prepareLaunch() {
-        guard enabled else { return }
+        guard enabled, !JITBootstrap.ready else {
+            unsetenv("TL_NO_XMEM")
+            if enabled { HuskLog.log("tl", "Play without JIT is switched on, but JIT is ready: using JIT") }
+            return
+        }
         setenv("TL_NO_XMEM", "1", 1)
         let dirs = [bundledDirectory, cacheDirectory.path].compactMap { $0 }.joined(separator: ":")
         tl_ld_set_aot_dir(dirs)
