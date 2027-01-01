@@ -1114,9 +1114,13 @@ static void *find_jni(dvm_method *m)
     if (m->jni_looked && m->jni && m->jni_gen == gen) return m->jni;
     m->jni_gen = gen;
     void *fn = tl_jni_native(m->cls->name, m->name, m->sig);
+    /* a second process's copy of a class is named name@N: the library is shared, so what binds the original binds the copy */
+    char base[512]; snprintf(base, sizeof(base), "%s", m->cls->name);
+    char *at = strrchr(base, '@');
+    if (at) { *at = 0; if (!fn) fn = tl_jni_native(base, m->name, m->sig); }
     if (!fn) {
         char cls[400], nm[200], sg[400], sym[1100];
-        mangle(m->cls->name, cls, sizeof(cls), false);
+        mangle(base, cls, sizeof(cls), false);
         mangle(m->name, nm, sizeof(nm), false);
         snprintf(sym, sizeof(sym), "Java_%s_%s", cls, nm);
         fn = tl_ld_sym_jni(sym);
@@ -2203,6 +2207,14 @@ bool dvm_register_process_loader(jobj *loader)
 {
     if (!loader || g_nboot_dex < 0) return false;
     pthread_mutex_lock(&g_open_lock);
+    /* .NET (Xamarin) apps: the Mono runtime is one per real process and cannot be started twice. Their "other process" shares
+       the main one's classes, so the runtime's natives stay bound and MonoPackageManager's "already started" flag holds. */
+    if (cdef_find("mono/android/Runtime")) {
+        loader->refs = 1u << 30;
+        pthread_mutex_unlock(&g_open_lock);
+        tl_log_line("dvm: a .NET app's second process shares the main process's classes");
+        return true;
+    }
     int end = g_ndex, count = 0;
     for (int i = g_nboot_dex; i < end; i++) if (!g_dex[i]->ns) count++;
     if (!count || g_ndex + count > 256) { pthread_mutex_unlock(&g_open_lock); return false; }
