@@ -74,6 +74,7 @@ xcodebuild -project "$HUSK_ROOT/src/app/Husk.xcodeproj" -scheme Husk \
 if ! grep -q "BUILD SUCCEEDED" "$DD/build.log"; then
     echo "build failed; refusing to package a stale app" >&2
     grep -E "error:" "$DD/build.log" | head -10 >&2
+    grep -B40 "linker command failed" "$DD/build.log" | grep -vE "^ +(cd|export|/Applications)" | cut -c1-300 | head -60 >&2
     exit 1
 fi
 
