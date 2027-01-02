@@ -13,7 +13,7 @@ Unofficial fork of [Husk](https://github.com/Leviidev/Husk) 3.5.1 by Leviidev an
 - Unity games that run through their own Java launcher now get the low-address-space memory setting too (Nine Sols crashed on a 512 MB reservation).
 - .NET/Xamarin ports that start the game in a second process (Celeste) no longer stop on `mono/android/Runtime.register`.
 - Native methods are found for classes used by an app's second process.
-- About 150 more Android C library functions, starting with futimesat (a Resident Evil 4 port stopped on it)
+- About 125 more Android C library functions, starting with futimesat (a Resident Evil 4 port stopped on it)
 - With JIT on, games use it even if "Play without JIT" is switched on
 - Adding an APK asks "Translation Layer / Android" again: on some iPads the file was taken in and the question never appeared
 - Picked files are moved rather than copied a second time, and mallopt and setns are provided

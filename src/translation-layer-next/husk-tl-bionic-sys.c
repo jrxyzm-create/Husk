@@ -1,309 +1,471 @@
 /* SPDX-License-Identifier: GPL-2.0-or-later */
 /*
- * bionic exports that were not there, for ports that look every import up by name and stop at the first one missing. Those
- * with a meaning on iOS do the work; the Linux-only ones fail with ENOSYS (as on a kernel without them) and say so to the
- * caller. Tested on a host by tests/translation-layer/run_bionic_misc.sh.
+ * libc calls that Android's own platform libraries make and games never did: ART, libbase, libc++ and libunwindstack, as
+ * they come in the ART module. Most map onto the Darwin call; the Linux-only ones (namespaces, pidfds, real-time signals)
+ * answer the way a sandboxed app process sees them.
  */
-#ifndef _GNU_SOURCE
-#define _GNU_SOURCE
-#endif
-#ifdef __APPLE__
-#define _DARWIN_C_SOURCE
-#endif
+#include "husk-tl-bionic.h"
+#include "husk-tl-internal.h"
+
 #include <errno.h>
-#include <search.h>
-#include <sys/times.h>
-#include <wctype.h>
-#include <math.h>
+#include <fcntl.h>
 #include <pthread.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <sys/times.h>
+#include <wchar.h>
 #include <string.h>
-#include <sys/uio.h>
+#include <sys/event.h>
+#include <sys/mman.h>
+#include <sys/stat.h>
 #include <time.h>
 #include <unistd.h>
-#include <wchar.h>
-#include "husk-tl-bionic.h"
+#include <math.h>
+#include <zlib.h>
 
-enum { G_ENOSYS = 38, G_EINVAL = 22, G_ETIMEDOUT = 110, G_AT_FDCWD = -100, G_NOFOLLOW = 0x100 };
-typedef struct { int64_t sec, usec; } g_timeval;
+const char *tl_path_resolve(const char *path, char *buf, size_t n);   /* husk-tl-bionic-io.c */
+void tl_eventfd_register(int rd, int wr);                             /* husk-tl-bionic-io.c */
 
-static int unsupported(void) { tl_set_guest_errno(G_ENOSYS); return -1; }
-static void *none(void) { tl_set_guest_errno(G_ENOSYS); return NULL; }
-static void nothing(void) {}
+/* The process name, as Android reports it: an app runs as its package, under app_process64. */
+static const char *b_getprogname(void) { return "app_process64"; }
 
-/* the three older ways to set a file's times, on the utimensat that already translates the guest's paths */
-static int times_at(int dirfd, const char *path, const g_timeval *tv, int flags)
+static int b_android_get_device_api_level(void) { return 36; }        /* Android 16, the release the ART module comes from */
+static _Atomic int g_target_sdk = 36;
+static void b_android_set_application_target_sdk_version(int v) { g_target_sdk = v; }
+static int b_android_get_application_target_sdk_version(void) { return g_target_sdk; }
+
+/* ---------------------------------------------------------------- files */
+
+static int b_pipe2(int fds[2], int flags)
 {
-    int (*at)(int, const char *, const struct timespec *, int) = (int (*)(int, const char *, const struct timespec *, int))tl_bionic_find("utimensat");
-    struct timespec ts[2];
-    if (tv) for (int i = 0; i < 2; i++) {
-        if (tv[i].usec < 0 || tv[i].usec >= 1000000) { tl_set_guest_errno(G_EINVAL); return -1; }
-        ts[i] = (struct timespec){ (time_t)tv[i].sec, (long)tv[i].usec * 1000 };
+    TL_ERRNO_BEGIN();
+    int r = pipe(fds);
+    TL_ERRNO_END();
+    if (r) return r;
+    for (int i = 0; i < 2; i++) {
+        if (flags & 0x80000) fcntl(fds[i], F_SETFD, FD_CLOEXEC);                         /* O_CLOEXEC */
+        if (flags & 0x800) fcntl(fds[i], F_SETFL, fcntl(fds[i], F_GETFL) | O_NONBLOCK);   /* O_NONBLOCK */
     }
-    if (!at) return unsupported();
-    return at(dirfd, path, tv ? ts : NULL, flags);
-}
-static int b_futimes(int fd, const g_timeval *tv)
-{
-    int (*f)(int, const struct timespec *) = (int (*)(int, const struct timespec *))tl_bionic_find("futimens");
-    struct timespec ts[2];
-    if (tv) for (int i = 0; i < 2; i++) ts[i] = (struct timespec){ (time_t)tv[i].sec, (long)tv[i].usec * 1000 };
-    return f ? f(fd, tv ? ts : NULL) : unsupported();
-}
-static int b_futimesat(int dirfd, const char *path, const g_timeval *tv) { return path ? times_at(dirfd, path, tv, 0) : b_futimes(dirfd, tv); }
-static int b_lutimes(const char *path, const g_timeval *tv) { return times_at(G_AT_FDCWD, path, tv, G_NOFOLLOW); }
-
-/* fd_set is the same bits on both; the signal mask is not applied */
-static int b_pselect(int n, void *r, void *w, void *e, const struct timespec *t, const void *sigmask)
-{
-    (void)sigmask;
-    int (*sel)(int, void *, void *, void *, g_timeval *) = (int (*)(int, void *, void *, void *, g_timeval *))tl_bionic_find("select");
-    g_timeval tv;
-    if (t) tv = (g_timeval){ t->tv_sec, t->tv_nsec / 1000 };
-    return sel ? sel(n, r, w, e, t ? &tv : NULL) : unsupported();
-}
-
-static int b_sem_clockwait(void *sem, int clock, const struct timespec *until)
-{
-    int (*try_)(void *) = (int (*)(void *))tl_bionic_find("sem_trywait");
-    if (!try_ || !until || until->tv_nsec < 0 || until->tv_nsec >= 1000000000L) { tl_set_guest_errno(G_EINVAL); return -1; }
-    for (;;) {
-        if (!try_(sem)) return 0;
-        struct timespec now;
-        clock_gettime(clock == 1 ? CLOCK_MONOTONIC : CLOCK_REALTIME, &now);
-        if (now.tv_sec > until->tv_sec || (now.tv_sec == until->tv_sec && now.tv_nsec >= until->tv_nsec)) {
-            tl_set_guest_errno(G_ETIMEDOUT);
-            return -1;
-        }
-        nanosleep(&(struct timespec){ 0, 1000000 }, NULL);
-    }
-}
-static int b_sem_timedwait_monotonic(void *sem, const struct timespec *until) { return b_sem_clockwait(sem, 1, until); }
-
-static int b_pthread_getaffinity_np(long thread, size_t size, uint8_t *set)
-{
-    (void)thread;
-    long n = sysconf(_SC_NPROCESSORS_ONLN);
-    if (!set || size < 8) return G_EINVAL;
-    memset(set, 0, size);
-    for (long i = 0; i < n && i < (long)size * 8; i++) set[i / 8] |= (uint8_t)(1u << (i % 8));
     return 0;
 }
-static int accepted(void) { return 0; }   /* affinity, priority and priority-inheritance hints: nothing to set here */
 
-static int b_lockf(int fd, int cmd, off_t len) { TL_ERRNO_BEGIN(); int r = lockf(fd, cmd, len); TL_ERRNO_END(); return r; }
-static ssize_t b_preadv(int fd, const struct iovec *v, int n, off_t at) { TL_ERRNO_BEGIN(); ssize_t r = preadv(fd, v, n, at); TL_ERRNO_END(); return r; }
-static ssize_t b_pwritev(int fd, const struct iovec *v, int n, off_t at) { TL_ERRNO_BEGIN(); ssize_t r = pwritev(fd, v, n, at); TL_ERRNO_END(); return r; }
-static int b_mbsinit(const uint32_t *state) { return !state || !*state; }
-static void *b_memset_explicit(void *p, int c, size_t n) { memset(p, c, n); __asm__ volatile("" : : "r"(p) : "memory"); return p; }
-static int b_timespec_get(struct timespec *ts, int base) { return base == 1 && !clock_gettime(CLOCK_REALTIME, ts) ? base : 0; }
-static int b_syncfs(int fd) { (void)fd; sync(); return 0; }
-static int b_isnan(double x) { return __builtin_isnan(x); }
-static int b_isnanf(float x) { return __builtin_isnan(x); }
-static int b_isinf(double x) { return __builtin_isinf(x); }
-static int b_isinff(float x) { return __builtin_isinf(x); }
-static int b_isfinite(double x) { return __builtin_isfinite(x); }
-static int b_isfinitef(float x) { return __builtin_isfinite(x); }
-static int b_isnormal(double x) { return __builtin_isnormal(x); }
-static int b_isnormalf(float x) { return __builtin_isnormal(x); }
-
-/* mkstemp and mkstemps on the guest's own open, which translates its paths. Flags are Linux's: O_RDWR|O_CREAT|O_EXCL. */
-static int b_mkstemps(char *tmpl, int suffix)
+static int b_creat(const char *path, unsigned mode)
 {
-    static const char set[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
-    int (*open_)(const char *, int, unsigned) = (int (*)(const char *, int, unsigned))tl_bionic_find("open");
-    size_t n = tmpl ? strlen(tmpl) : 0;
-    if (suffix < 0 || n < (size_t)suffix + 6 || memcmp(tmpl + n - suffix - 6, "XXXXXX", 6)) { tl_set_guest_errno(G_EINVAL); return -1; }
-    if (!open_) return unsupported();
-    char *x = tmpl + n - suffix - 6;
-    for (int tries = 0; tries < 100; tries++) {
-        for (int i = 0; i < 6; i++) x[i] = set[arc4random_uniform(sizeof(set) - 1)];
-        int fd = open_(tmpl, 2 | 0x40 | 0x80, 0600);
-        if (fd >= 0) return fd;
-    }
-    return -1;   /* the last open set the guest's errno */
-}
-static int b_mkstemp(char *tmpl) { return b_mkstemps(tmpl, 0); }
-
-/* nftw over the guest's opendir, readdir and stat, so paths are translated and the callback gets the guest's struct stat.
- * st_mode is at byte 16 of aarch64's struct stat; d_type at 18 and d_name at 19 of bionic's dirent. FTW_MOUNT is ignored
- * and FTW_CHDIR refused. */
-enum { G_FTW_F, G_FTW_D, G_FTW_DNR, G_FTW_DP, G_FTW_NS, G_FTW_SL, G_FTW_SLN };
-typedef struct { int base, level; } g_ftw;
-typedef int (*g_ftw_fn)(const char *, const void *, int, g_ftw *);
-static int walk(char *path, size_t cap, g_ftw at, g_ftw_fn fn, int flags)
-{
-    int (*st)(const char *, void *) = (int (*)(const char *, void *))tl_bionic_find(flags & 1 ? "lstat" : "stat");
-    void *(*opendir_)(const char *) = (void *(*)(const char *))tl_bionic_find("opendir");
-    uint8_t *(*readdir_)(void *) = (uint8_t *(*)(void *))tl_bionic_find("readdir");
-    int (*closedir_)(void *) = (int (*)(void *))tl_bionic_find("closedir");
-    if (!st || !opendir_ || !readdir_ || !closedir_) return unsupported();
-    uint64_t info[32] = { 0 };
-    if (st(path, info)) {
-        if (!at.level) return -1;
-        return fn(path, info, G_FTW_NS, &at);
-    }
-    uint32_t mode;
-    memcpy(&mode, (uint8_t *)info + 16, sizeof(mode));
-    if ((mode & 0170000) == 0120000) return fn(path, info, G_FTW_SL, &at);
-    if ((mode & 0170000) != 0040000) return fn(path, info, G_FTW_F, &at);
-    void *dir = opendir_(path);
-    if (!dir) return fn(path, info, G_FTW_DNR, &at);
-    int r = 0;
-    if (!(flags & 4)) r = fn(path, info, G_FTW_D, &at);
-    size_t n = strlen(path);
-    for (uint8_t *e; !r && (e = readdir_(dir));) {
-        const char *name = (const char *)e + 19;
-        if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
-        int slash = n && path[n - 1] != '/';
-        if (n + slash + strlen(name) + 1 > cap) continue;
-        snprintf(path + n, cap - n, "%s%s", slash ? "/" : "", name);
-        r = walk(path, cap, (g_ftw){ (int)n + slash, at.level + 1 }, fn, flags);
-        path[n] = 0;
-    }
-    closedir_(dir);
-    if (!r && (flags & 4)) r = fn(path, info, G_FTW_DP, &at);
+    char b[1024];
+    TL_ERRNO_BEGIN(); int r = open(tl_path_resolve(path, b, sizeof(b)), O_WRONLY | O_CREAT | O_TRUNC, (mode_t)mode); TL_ERRNO_END();
     return r;
 }
-static int b_nftw(const char *root, g_ftw_fn fn, int fds, int flags)
+
+/* mkstemp and friends: make the file where the guest path really is, then write the name chosen back into its template. */
+static void copy_back(char *tmpl, const char *made, size_t suffix)
 {
-    (void)fds;
-    if (!root || !fn || strlen(root) >= 4096 || (flags & 8)) { tl_set_guest_errno(G_EINVAL); return -1; }
-    char path[4096];
-    snprintf(path, sizeof(path), "%s", root);
-    const char *slash = strrchr(path, '/');
-    return walk(path, sizeof(path), (g_ftw){ slash && slash[1] ? (int)(slash + 1 - path) : 0, 0 }, fn, flags);
+    size_t tl = strlen(tmpl), ml = strlen(made);
+    if (tl >= 6 + suffix && ml >= 6 + suffix) memcpy(tmpl + tl - 6 - suffix, made + ml - 6 - suffix, 6);
+}
+static int b_mkostemps(char *tmpl, int suffix, int flags)
+{
+    char b[1024];
+    const char *host = tl_path_resolve(tmpl, b, sizeof(b));
+    if (host != b) { snprintf(b, sizeof(b), "%s", host); }
+    int hf = (flags & 0x80000) ? O_CLOEXEC : 0;
+    TL_ERRNO_BEGIN(); int r = mkostemps(b, suffix, hf); TL_ERRNO_END();
+    if (r >= 0) copy_back(tmpl, b, (size_t)suffix);
+    return r;
+}
+static int b_mkstemp(char *tmpl) { return b_mkostemps(tmpl, 0, 0); }
+static int b_mkstemps(char *tmpl, int suffix) { return b_mkostemps(tmpl, suffix, 0); }
+static int b_mkostemp(char *tmpl, int flags) { return b_mkostemps(tmpl, 0, flags); }
+static char *b_mkdtemp(char *tmpl)
+{
+    char b[1024];
+    const char *host = tl_path_resolve(tmpl, b, sizeof(b));
+    if (host != b) { snprintf(b, sizeof(b), "%s", host); }
+    TL_ERRNO_BEGIN(); char *r = mkdtemp(b); TL_ERRNO_END();
+    if (!r) return NULL;
+    copy_back(tmpl, b, 0);
+    return tmpl;
 }
 
-static size_t b_fread_chk(void *buf, size_t size, size_t count, void *stream, size_t room)
+/* fallocate: growing a file is all ART asks of it. */
+static int b_fallocate(int fd, int mode, long off, long len)
 {
-    size_t (*read_)(void *, size_t, size_t, void *) = (size_t (*)(void *, size_t, size_t, void *))tl_bionic_find("fread");
-    size_t total;
-    if (__builtin_mul_overflow(size, count, &total) || total > room) abort();   /* as bionic: a buffer overflow stops */
-    return read_ ? read_(buf, size, count, stream) : 0;
+    if (mode) { tl_set_guest_errno(95 /* EOPNOTSUPP */); return -1; }
+    struct stat st;
+    if (fstat(fd, &st)) { tl_set_guest_errno(tl_errno_to_guest(errno)); return -1; }
+    if (st.st_size >= off + len) return 0;
+    TL_ERRNO_BEGIN(); int r = ftruncate(fd, off + len); TL_ERRNO_END();
+    return r;
 }
-static int b_device_api_level(void)
+
+/* Linux MS_ flags: ASYNC 1, INVALIDATE 2, SYNC 4. */
+static int b_msync(void *addr, size_t len, int flags)
 {
-    int (*get)(const char *, char *) = (int (*)(const char *, char *))tl_bionic_find("__system_property_get");
-    char value[92] = { 0 };
-    return get && get("ro.build.version.sdk", value) > 0 ? atoi(value) : -1;
+    int d = (flags & 1 ? MS_ASYNC : 0) | (flags & 2 ? MS_INVALIDATE : 0) | (flags & 4 ? MS_SYNC : 0);
+    TL_ERRNO_BEGIN(); int r = msync(addr, len, d); TL_ERRNO_END();
+    return r;
 }
-static int b_getcpuclockid(long thread, int *clock) { (void)thread; (void)clock; return G_ENOSYS; }
+static int b_mincore(void *addr, size_t len, unsigned char *vec)
+{
+    TL_ERRNO_BEGIN(); int r = mincore(addr, len, (char *)vec); TL_ERRNO_END();
+    if (!r) { size_t n = (len + 16383) / 16384; for (size_t i = 0; i < n; i++) vec[i] &= 1; }
+    return r;
+}
 
-static int b_getprotocol(const void *attr, int *protocol) { (void)attr; if (protocol) *protocol = 0; return 0; }
-static int b_backtrace(void **frames, int n) { (void)frames; (void)n; return 0; }   /* no unwinder for guest frames: none found */
+/* No directory walks yet: the callers (temporary-directory cleanup) treat failure as nothing to do. */
+static int b_nftw(const char *dir, void *fn, int depth, int flags) { (void)dir; (void)fn; (void)depth; (void)flags; tl_set_guest_errno(38); return -1; }
+/* the app's own user by name (u0_a1); there are no others */
+static void *b_getpwnam(const char *name)
+{
+    const void *tl_bionic_app_passwd(void);
+    const char *const *pw = tl_bionic_app_passwd();
+    return name && !strcmp(name, pw[0]) ? (void *)pw : NULL;
+}
 
-const tl_bionic_entry tl_tab_posix[] = {
-    TL_DIRECT(strndup), TL_DIRECT(rand_r), TL_DIRECT(aligned_alloc), TL_DIRECT(wcstok), TL_DIRECT(iswgraph),
-    TL_DIRECT(wctrans), TL_DIRECT(towctrans), TL_DIRECT(getsubopt), TL_DIRECT(times), TL_DIRECT(getpgrp), TL_DIRECT(getpgid),
-    TL_DIRECT(hcreate), TL_DIRECT(hsearch), TL_DIRECT(hdestroy), TL_DIRECT(fabsf), TL_DIRECT(erff),
-    TL_WRAP("pthread_mutexattr_getprotocol", b_getprotocol), TL_WRAP("backtrace", b_backtrace),
-    TL_WRAP("sched_setscheduler", accepted), TL_WRAP("sched_setparam", accepted), TL_WRAP("nice", accepted),
-    TL_WRAP("chown", unsupported), TL_WRAP("lchown", unsupported), TL_WRAP("fchownat", unsupported), TL_WRAP("chroot", unsupported),
-    TL_WRAP("setsid", unsupported), TL_WRAP("setpgid", unsupported), TL_WRAP("seteuid", unsupported), TL_WRAP("setegid", unsupported),
-    TL_WRAP("setreuid", unsupported), TL_WRAP("setregid", unsupported), TL_WRAP("setgroups", unsupported), TL_WRAP("unshare", unsupported),
-    TL_WRAP("mkstemp", b_mkstemp), TL_WRAP("mkstemps", b_mkstemps), TL_WRAP("nftw", b_nftw), TL_WRAP("nftw64", b_nftw),
-    TL_WRAP("__fread_chk", b_fread_chk), TL_WRAP("android_get_device_api_level", b_device_api_level),
-    TL_WRAP("pthread_getcpuclockid", b_getcpuclockid), TL_DIRECT(pthread_getname_np),
-    TL_DIRECT(arc4random), TL_DIRECT(abs), TL_DIRECT(round), TL_DIRECT(remainder),
-    TL_WRAP("execvp", unsupported), TL_WRAP("process_vm_readv", unsupported),
-    TL_WRAP("futimesat", b_futimesat), TL_WRAP("futimes", b_futimes), TL_WRAP("lutimes", b_lutimes),
-    TL_WRAP("pselect", b_pselect), TL_WRAP("pselect64", b_pselect),
-    TL_WRAP("sem_clockwait", b_sem_clockwait), TL_WRAP("sem_timedwait_monotonic_np", b_sem_timedwait_monotonic),
-    TL_WRAP("pthread_getaffinity_np", b_pthread_getaffinity_np), TL_WRAP("pthread_setaffinity_np", accepted),
-    TL_WRAP("pthread_setschedprio", accepted), TL_WRAP("pthread_mutexattr_setprotocol", accepted),
-    TL_WRAP("mbsinit", b_mbsinit), TL_WRAP("memset_explicit", b_memset_explicit), TL_WRAP("timespec_get", b_timespec_get),
-    TL_WRAP("syncfs", b_syncfs),
-    TL_WRAP("isnan", b_isnan), TL_WRAP("isnanf", b_isnanf), TL_WRAP("isinf", b_isinf), TL_WRAP("isinff", b_isinff),
-    TL_WRAP("isfinite", b_isfinite), TL_WRAP("isfinitef", b_isfinitef), TL_WRAP("isnormal", b_isnormal), TL_WRAP("isnormalf", b_isnormalf),
-    TL_DIRECT(wctomb), TL_DIRECT(mblen), TL_DIRECT(wcswidth), TL_DIRECT(getloadavg), TL_WRAP("lockf", b_lockf), TL_WRAP("preadv", b_preadv), TL_WRAP("pwritev", b_pwritev),
-    TL_WRAP("acct", unsupported),
-    TL_WRAP("adjtimex", unsupported),
-    TL_WRAP("clock_adjtime", unsupported),
-    TL_WRAP("clone", unsupported),
-    TL_WRAP("daemon", unsupported),
-    TL_WRAP("delete_module", unsupported),
-    TL_WRAP("init_module", unsupported),
-    TL_WRAP("klogctl", unsupported),
-    TL_WRAP("mlockall", unsupported),
-    TL_WRAP("munlockall", unsupported),
-    TL_WRAP("mlock2", unsupported),
-    TL_WRAP("personality", unsupported),
-    TL_WRAP("quotactl", unsupported),
-    TL_WRAP("reboot", unsupported),
-    TL_WRAP("sethostname", unsupported),
-    TL_WRAP("setdomainname", unsupported),
-    TL_WRAP("setfsgid", unsupported),
-    TL_WRAP("setfsuid", unsupported),
-    TL_WRAP("swapoff", unsupported),
-    TL_WRAP("swapon", unsupported),
-    TL_WRAP("umount", unsupported),
-    TL_WRAP("umount2", unsupported),
-    TL_WRAP("mseal", unsupported),
-    TL_WRAP("process_madvise", unsupported),
-    TL_WRAP("process_vm_writev", unsupported),
-    TL_WRAP("pidfd_getfd", unsupported),
-    TL_WRAP("pidfd_send_signal", unsupported),
-    TL_WRAP("close_range", unsupported),
-    TL_WRAP("copy_file_range", unsupported),
-    TL_WRAP("statx", unsupported),
-    TL_WRAP("renameat2", unsupported),
-    TL_WRAP("vmsplice", unsupported),
-    TL_WRAP("tee", unsupported),
-    TL_WRAP("readahead", unsupported),
-    TL_WRAP("signalfd", unsupported),
-    TL_WRAP("signalfd64", unsupported),
-    TL_WRAP("sched_getattr", unsupported),
-    TL_WRAP("sched_setattr", unsupported),
-    TL_WRAP("semctl", unsupported),
-    TL_WRAP("semget", unsupported),
-    TL_WRAP("semop", unsupported),
-    TL_WRAP("semtimedop", unsupported),
-    TL_WRAP("msgctl", unsupported),
-    TL_WRAP("msgget", unsupported),
-    TL_WRAP("msgrcv", unsupported),
-    TL_WRAP("msgsnd", unsupported),
-    TL_WRAP("shmctl", unsupported),
-    TL_WRAP("shmdt", unsupported),
-    TL_WRAP("shmget", unsupported),
-    TL_WRAP("fexecve", unsupported),
-    TL_WRAP("execlp", unsupported),
-    TL_WRAP("execle", unsupported),
-    TL_WRAP("execvpe", unsupported),
-    TL_WRAP("forkpty", unsupported),
-    TL_WRAP("openpty", unsupported),
-    TL_WRAP("login_tty", unsupported),
-    TL_WRAP("getpt", unsupported),
-    TL_WRAP("posix_openpt", unsupported),
-    TL_WRAP("sync_file_range", unsupported),
-    TL_WRAP("lchmod", unsupported),
-    TL_WRAP("getpwent", none),
-    TL_WRAP("getgrent", none),
-    TL_WRAP("getnetent", none),
-    TL_WRAP("getprotoent", none),
-    TL_WRAP("getservent", none),
-    TL_WRAP("getutent", none),
-    TL_WRAP("gethostent", none),
-    TL_WRAP("getnetbyname", none),
-    TL_WRAP("getnetbyaddr", none),
-    TL_WRAP("getprotobynumber", none),
-    TL_WRAP("gethostbyname2", none),
-    TL_WRAP("pututline", none),
-    TL_WRAP("setpwent", nothing),
-    TL_WRAP("endpwent", nothing),
-    TL_WRAP("setgrent", nothing),
-    TL_WRAP("endgrent", nothing),
-    TL_WRAP("sethostent", nothing),
-    TL_WRAP("endhostent", nothing),
-    TL_WRAP("setnetent", nothing),
-    TL_WRAP("endnetent", nothing),
-    TL_WRAP("setprotoent", nothing),
-    TL_WRAP("endprotoent", nothing),
-    TL_WRAP("setservent", nothing),
-    TL_WRAP("endservent", nothing),
-    TL_WRAP("setutent", nothing),
-    TL_WRAP("endutent", nothing),
-    { NULL, NULL }
+/* ---------------------------------------------------------------- strings, numbers */
+
+static double b_strtod_l(const char *s, char **end, void *loc) { (void)loc; return strtod(s, end); }
+static float b_strtof_l(const char *s, char **end, void *loc) { (void)loc; return strtof(s, end); }
+
+/* The GNU strerror_r returns the message, rather than an int. Errors arrive as Linux numbers. */
+static char *b___gnu_strerror_r(int e, char *buf, size_t n)
+{
+    const char *m = strerror(tl_errno_from_guest(e));
+    if (buf && n) { snprintf(buf, n, "%s", m); return buf; }
+    return (char *)m;
+}
+
+static void b___assert(const char *file, int line, const char *msg)
+{
+    tl_log_line("bionic: assertion failed at %s:%d: %s", file ? file : "?", line, msg ? msg : "");
+    abort();
+}
+
+typedef size_t (*fread_fn)(void *, size_t, size_t, void *);
+static size_t b___fread_chk(void *buf, size_t bufsize, size_t size, size_t count, void *fp)
+{
+    if (size && count > bufsize / size) { tl_log_line("bionic: fread overflows its buffer"); abort(); }
+    fread_fn f = (fread_fn)tl_bionic_find("fread");
+    return f ? f(buf, size, count, fp) : 0;
+}
+
+/* ---------------------------------------------------------------- threads, processes, signals */
+
+static int b_pthread_getname_np(pthread_t t, char *buf, size_t n)
+{
+    int r = pthread_getname_np(t, buf, n);
+    return r ? tl_errno_to_guest(r) : 0;
+}
+
+/* Linux's per-thread CPU clock for another thread has no Darwin clock id: report the calling thread's. */
+static int b_pthread_getcpuclockid(pthread_t t, int *clk) { (void)t; *clk = 3 /* CLOCK_THREAD_CPUTIME_ID */; return 0; }
+
+/* tgkill: a thread signalling itself (abort paths, stack dumps) works; another thread by Linux id is not reachable. */
+static int b_tgkill(int tgid, int tid, int sig)
+{
+    (void)tgid;
+    uint64_t self = 0;
+    pthread_threadid_np(NULL, &self);
+    if ((uint64_t)(uint32_t)tid != (uint32_t)self) { tl_set_guest_errno(3 /* ESRCH */); return -1; }
+    int d = tl_signal_to_darwin(sig);
+    if (d <= 0) { tl_set_guest_errno(22); return -1; }
+    return pthread_kill(pthread_self(), d) ? -1 : 0;
+}
+
+static int b_waitid(int idtype, int id, void *info, int options) { (void)idtype; (void)id; (void)info; (void)options; tl_set_guest_errno(10 /* ECHILD */); return -1; }
+static int b_setpgid(int pid, int pgid) { (void)pid; (void)pgid; return 0; }
+static int b_unshare(int flags) { (void)flags; tl_set_guest_errno(1 /* EPERM */); return -1; }
+static int b_pidfd_open(int pid, unsigned flags) { (void)pid; (void)flags; tl_set_guest_errno(38); return -1; }
+static long b_process_vm_readv(int pid, const void *l, unsigned long ln, const void *r, unsigned long rn, unsigned long f)
+{
+    (void)pid; (void)l; (void)ln; (void)r; (void)rn; (void)f;
+    tl_set_guest_errno(38);
+    return -1;
+}
+
+/* Real-time signals: bionic numbers them from 32 and keeps the first few for itself. Darwin has none to deliver. */
+static int b___libc_current_sigrtmin(void) { return 35; }
+static int b___libc_current_sigrtmax(void) { return 64; }
+
+/* sigwaitinfo: ART's signal catcher thread waits here for SIGQUIT and SIGUSR1, which nothing sends on iOS. */
+static int b_sigwaitinfo(const uint64_t *set, void *info)
+{
+    (void)set; (void)info;
+    for (;;) sleep(3600);
+    return -1;
+}
+
+/* thread_local destructors (libc++'s __cxa_thread_atexit): a list per thread, run when the thread ends. */
+typedef struct dtor { void (*fn)(void *); void *obj; struct dtor *next; } dtor;
+static pthread_key_t g_dtor_key;
+static pthread_once_t g_dtor_once = PTHREAD_ONCE_INIT;
+static void run_dtors(void *head)
+{
+    for (dtor *d = head; d;) { dtor *n = d->next; d->fn(d->obj); free(d); d = n; }
+}
+static void dtor_key(void) { pthread_key_create(&g_dtor_key, run_dtors); }
+static int b___cxa_thread_atexit_impl(void (*fn)(void *), void *obj, void *dso)
+{
+    (void)dso;
+    pthread_once(&g_dtor_once, dtor_key);
+    dtor *d = malloc(sizeof(*d));
+    if (!d) return -1;
+    d->fn = fn; d->obj = obj; d->next = pthread_getspecific(g_dtor_key);
+    pthread_setspecific(g_dtor_key, d);
+    return 0;
+}
+
+/* ---------------------------------------------------------------- timerfd */
+/*
+ * Linux's timerfd: a file descriptor that becomes readable when a timer expires, and reads as the number of expirations. Flutter's
+ * message loop sleeps on one through its ALooper. Here it is the read end of a pipe; a thread of our own writes an expiration (an
+ * 8-byte count of 1) when each timer is due. The clock is the host's monotonic or real-time clock, which is what the guest's
+ * clock_gettime reads for the same id.
+ */
+typedef struct { int rd, wr, clock; bool armed; uint64_t due, interval; } tfd;     /* due/interval in ns; due on its clock */
+static tfd *g_tfd[1024];
+static pthread_mutex_t g_tfd_mu = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_tfd_cv = PTHREAD_COND_INITIALIZER;
+static pthread_t g_tfd_thread;
+static bool g_tfd_started;
+
+static uint64_t clock_ns(int linux_clock)
+{
+    struct timespec ts;
+    clock_gettime(linux_clock == 0 || linux_clock == 5 ? CLOCK_REALTIME : CLOCK_MONOTONIC, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec;
+}
+
+static void *tfd_thread(void *arg)
+{
+    (void)arg;
+    pthread_setname_np("husk-timerfd");
+    pthread_mutex_lock(&g_tfd_mu);
+    for (;;) {
+        uint64_t wait = UINT64_MAX;
+        for (int i = 0; i < 1024; i++) {
+            tfd *t = g_tfd[i];
+            if (!t || !t->armed) continue;
+            uint64_t now = clock_ns(t->clock);
+            if (now >= t->due) {
+                uint64_t one = 1;
+                ssize_t w = write(t->wr, &one, sizeof(one));
+                { static int tr = -1; if (tr < 0) tr = getenv("TL_TIMERFD_TRACE") ? 1 : 0; if (tr) tl_log_line("timerfd: fd %d fired (write %zd)", i, w); }
+                if (t->interval) { while (t->due <= now) t->due += t->interval; } else t->armed = false;
+            }
+            if (t->armed && t->due - now < wait) wait = t->due - now;
+        }
+        if (wait == UINT64_MAX) pthread_cond_wait(&g_tfd_cv, &g_tfd_mu);
+        else {
+            struct timespec ts;
+            clock_gettime(CLOCK_REALTIME, &ts);
+            uint64_t at = (uint64_t)ts.tv_sec * 1000000000ull + (uint64_t)ts.tv_nsec + wait;
+            ts.tv_sec = (time_t)(at / 1000000000ull); ts.tv_nsec = (long)(at % 1000000000ull);
+            pthread_cond_timedwait(&g_tfd_cv, &g_tfd_mu, &ts);
+        }
+    }
+    return NULL;
+}
+
+/* For tracing: whether fd is a timerfd's read end. */
+bool tl_timerfd_is(int fd) { return fd >= 0 && fd < 1024 && g_tfd[fd] != NULL; }
+
+static int b_timerfd_create(int clock, int flags)
+{
+    int p[2];
+    if (pipe(p)) { tl_set_guest_errno(tl_errno_to_guest(errno)); return -1; }
+    if (p[0] >= 1024) { close(p[0]); close(p[1]); tl_set_guest_errno(24 /* EMFILE */); return -1; }
+    fcntl(p[1], F_SETFL, O_NONBLOCK);
+    if (flags & 0x800) fcntl(p[0], F_SETFL, O_NONBLOCK);       /* TFD_NONBLOCK */
+    if (flags & 0x80000) { fcntl(p[0], F_SETFD, FD_CLOEXEC); fcntl(p[1], F_SETFD, FD_CLOEXEC); }
+    tfd *t = calloc(1, sizeof(*t));
+    t->rd = p[0]; t->wr = p[1]; t->clock = clock;
+    pthread_mutex_lock(&g_tfd_mu);
+    free(g_tfd[p[0]]);
+    g_tfd[p[0]] = t;
+    if (!g_tfd_started) { g_tfd_started = true; pthread_create(&g_tfd_thread, NULL, tfd_thread, NULL); }
+    pthread_mutex_unlock(&g_tfd_mu);
+    return p[0];
+}
+
+typedef struct { int64_t is, ins, vs, vns; } guest_itimerspec;     /* it_interval, it_value: two timespecs */
+static int b_timerfd_settime(int fd, int flags, const guest_itimerspec *nv, guest_itimerspec *old)
+{
+    if (fd < 0 || fd >= 1024 || !nv) { tl_set_guest_errno(22); return -1; }
+    pthread_mutex_lock(&g_tfd_mu);
+    tfd *t = g_tfd[fd];
+    if (!t) { pthread_mutex_unlock(&g_tfd_mu); tl_set_guest_errno(9 /* EBADF */); return -1; }
+    uint64_t now = clock_ns(t->clock);
+    if (old) {
+        uint64_t left = t->armed && t->due > now ? t->due - now : 0;
+        old->is = (int64_t)(t->interval / 1000000000ull); old->ins = (int64_t)(t->interval % 1000000000ull);
+        old->vs = (int64_t)(left / 1000000000ull); old->vns = (int64_t)(left % 1000000000ull);
+    }
+    uint64_t value = (uint64_t)nv->vs * 1000000000ull + (uint64_t)nv->vns;
+    { static int tr = -1; if (tr < 0) tr = getenv("TL_TIMERFD_TRACE") ? 1 : 0;
+      if (tr) { char nm[32] = ""; pthread_getname_np(pthread_self(), nm, sizeof(nm)); tl_log_line("timerfd[%s]: fd %d set %s %lld ms from now", nm, fd, (flags & 1) ? "abs" : "rel", value ? (long long)(((flags & 1) ? (int64_t)value - (int64_t)now : (int64_t)value) / 1000000) : -1ll); } }
+    t->interval = (uint64_t)nv->is * 1000000000ull + (uint64_t)nv->ins;
+    if (!value) t->armed = false;
+    else { t->due = (flags & 1 /* TFD_TIMER_ABSTIME */) ? value : now + value; t->armed = true; }
+    /* a re-arm drops expirations not yet read, as Linux does */
+    uint64_t junk[16];
+    int fl = fcntl(t->rd, F_GETFL);
+    fcntl(t->rd, F_SETFL, fl | O_NONBLOCK);
+    while (read(t->rd, junk, sizeof(junk)) > 0) {}
+    fcntl(t->rd, F_SETFL, fl);
+    pthread_cond_signal(&g_tfd_cv);
+    pthread_mutex_unlock(&g_tfd_mu);
+    return 0;
+}
+
+static int b_timerfd_gettime(int fd, guest_itimerspec *cur)
+{
+    if (fd < 0 || fd >= 1024 || !cur) { tl_set_guest_errno(22); return -1; }
+    pthread_mutex_lock(&g_tfd_mu);
+    tfd *t = g_tfd[fd];
+    if (!t) { pthread_mutex_unlock(&g_tfd_mu); tl_set_guest_errno(9); return -1; }
+    uint64_t now = clock_ns(t->clock), left = t->armed && t->due > now ? t->due - now : 0;
+    cur->is = (int64_t)(t->interval / 1000000000ull); cur->ins = (int64_t)(t->interval % 1000000000ull);
+    cur->vs = (int64_t)(left / 1000000000ull); cur->vns = (int64_t)(left % 1000000000ull);
+    pthread_mutex_unlock(&g_tfd_mu);
+    return 0;
+}
+
+/* ---------------------------------------------------------------- epoll, eventfd */
+/*
+ * epoll on kqueue. An epoll instance is a kqueue; each watched descriptor is a read and/or a write filter carrying the caller's
+ * 64-bit data, and each kevent that fires comes back as one epoll_event. Dart's I/O event handler (Flutter apps) and other Linux
+ * event loops wait this way.
+ */
+enum { EPOLLIN = 0x1, EPOLLPRI = 0x2, EPOLLOUT = 0x4, EPOLLERR = 0x8, EPOLLHUP = 0x10, EPOLLRDHUP = 0x2000, EPOLLONESHOT = 1u << 30, EPOLLET = 1u << 31 };
+typedef struct { uint32_t events; uint32_t pad; uint64_t data; } guest_epoll_event;     /* arm64: not packed, 16 bytes */
+
+static int b_epoll_create1(int flags)
+{
+    TL_ERRNO_BEGIN(); int kq = kqueue(); TL_ERRNO_END();
+    if (kq >= 0 && (flags & 0x80000)) fcntl(kq, F_SETFD, FD_CLOEXEC);
+    return kq;
+}
+static int b_epoll_create(int size) { if (size <= 0) { tl_set_guest_errno(22); return -1; } return b_epoll_create1(0); }
+
+static int b_epoll_ctl(int epfd, int op, int fd, const guest_epoll_event *ev)
+{
+    struct kevent k[2];
+    int n = 0;
+    if (op == 2 || op == 3) {               /* DEL, or MOD: remove both filters first (one may not be there) */
+        EV_SET(&k[0], fd, EVFILT_READ, EV_DELETE, 0, 0, NULL);
+        EV_SET(&k[1], fd, EVFILT_WRITE, EV_DELETE, 0, 0, NULL);
+        for (int i = 0; i < 2; i++) kevent(epfd, &k[i], 1, NULL, 0, NULL);
+        if (op == 2) return 0;
+    }
+    if (!ev) { tl_set_guest_errno(14 /* EFAULT */); return -1; }
+    uint16_t flags = EV_ADD | EV_ENABLE | ((ev->events & EPOLLET) ? EV_CLEAR : 0) | ((ev->events & EPOLLONESHOT) ? EV_ONESHOT : 0);
+    void *udata = (void *)(uintptr_t)ev->data;
+    if (ev->events & (EPOLLIN | EPOLLPRI | EPOLLRDHUP)) EV_SET(&k[n++], fd, EVFILT_READ, flags, 0, 0, udata);
+    if (ev->events & EPOLLOUT) EV_SET(&k[n++], fd, EVFILT_WRITE, flags, 0, 0, udata);
+    if (!n) EV_SET(&k[n++], fd, EVFILT_READ, flags | EV_DISABLE, 0, 0, udata);    /* hang-ups and errors only */
+    TL_ERRNO_BEGIN(); int r = kevent(epfd, k, n, NULL, 0, NULL); TL_ERRNO_END();
+    return r < 0 ? -1 : 0;
+}
+
+static int b_epoll_wait(int epfd, guest_epoll_event *out, int max, int timeout_ms)
+{
+    if (max <= 0) { tl_set_guest_errno(22); return -1; }
+    struct kevent k[64];
+    if (max > 64) max = 64;
+    struct timespec ts = { timeout_ms / 1000, (long)(timeout_ms % 1000) * 1000000L };
+    int r;
+    for (;;) {
+        errno = 0;
+        r = kevent(epfd, NULL, 0, k, max, timeout_ms < 0 ? NULL : &ts);
+        if (r >= 0 || errno != EINTR) break;
+    }
+    if (r < 0) { tl_set_guest_errno(tl_errno_to_guest(errno)); return -1; }
+    for (int i = 0; i < r; i++) {
+        uint32_t e = 0;
+        if (k[i].filter == EVFILT_READ) e |= EPOLLIN;
+        if (k[i].filter == EVFILT_WRITE) e |= EPOLLOUT;
+        if (k[i].flags & EV_EOF) e |= EPOLLHUP | EPOLLRDHUP;
+        if (k[i].flags & EV_ERROR) e |= EPOLLERR;
+        out[i].events = e;
+        out[i].data = (uint64_t)(uintptr_t)k[i].udata;
+    }
+    return r;
+}
+static int b_epoll_pwait(int epfd, guest_epoll_event *out, int max, int timeout_ms, const void *mask) { (void)mask; return b_epoll_wait(epfd, out, max, timeout_ms); }
+
+/* eventfd: a pipe. A write of a count makes it readable; a read takes one count. Waking someone up is all its users here want. */
+static int b_eventfd(unsigned initval, int flags)
+{
+    int p[2];
+    if (pipe(p)) { tl_set_guest_errno(tl_errno_to_guest(errno)); return -1; }
+    fcntl(p[1], F_SETFL, O_NONBLOCK);
+    if (flags & 0x800) fcntl(p[0], F_SETFL, O_NONBLOCK);
+    if (flags & 0x80000) { fcntl(p[0], F_SETFD, FD_CLOEXEC); fcntl(p[1], F_SETFD, FD_CLOEXEC); }
+    if (initval) { uint64_t v = initval; (void)!write(p[1], &v, sizeof(v)); }
+    tl_eventfd_register(p[0], p[1]);
+    return p[0];
+}
+
+static int b_setsid(void) { return (int)getpid(); }
+static int b_wait(int *status) { (void)status; tl_set_guest_errno(10 /* ECHILD */); return -1; }
+static int b_execvp(const char *file, char *const argv[]) { (void)file; (void)argv; tl_set_guest_errno(38); return -1; }
+static int b_posix_madvise(void *addr, size_t len, int advice) { (void)addr; (void)len; (void)advice; return 0; }
+static int b_inotify_init1(int flags) { (void)flags; tl_set_guest_errno(38); return -1; }
+static int b_inotify_rm_watch(int fd, int wd) { (void)fd; (void)wd; tl_set_guest_errno(22); return -1; }
+
+/* What CPython's posix module links against (python-for-android): mostly things an app cannot do on iOS either, answered as an
+ * unprivileged Android app would get them. */
+static int b_ok0(void) { return 0; }
+static int b_eperm(void) { tl_set_guest_errno(1); return -1; }
+static int b_chown(const char *p, int u, int g) { (void)p; (void)u; (void)g; return 0; }
+static int b_fchownat(int d, const char *p, int u, int g, int f) { (void)d; (void)p; (void)u; (void)g; (void)f; return 0; }
+static int b_getgroups(int n, unsigned *list) { if (n > 0 && list) list[0] = 10100; return 1; }
+static int b_getgrouplist(const char *u, unsigned g, unsigned *groups, int *n) { (void)u; if (*n < 1) { *n = 1; return -1; } groups[0] = g; *n = 1; return 1; }
+static char *b_getlogin(void) { static char name[] = "u0_a100"; return name; }
+static int b_nice(int inc) { (void)inc; return 0; }
+static void *b___sched_cpualloc(size_t count) { return calloc(1, (count + 63) / 64 * 8); }
+static void b___sched_cpufree(void *set) { free(set); }
+static int b_sched_rr_get_interval(int pid, struct timespec *ts) { (void)pid; if (ts) { ts->tv_sec = 0; ts->tv_nsec = 10000000; } return 0; }
+static char *b_ptsname(int fd) { (void)fd; tl_set_guest_errno(25); return NULL; }
+static int *b___get_h_errno(void) { static __thread int e; return &e; }
+static void *b_getservbyname(const char *n, const char *p) { (void)n; (void)p; return NULL; }
+static long b_times(void *buf) { struct tms t; clock_t r = times(&t); if (buf) { long *o = buf; o[0] = (long)t.tms_utime; o[1] = (long)t.tms_stime; o[2] = (long)t.tms_cutime; o[3] = (long)t.tms_cstime; } return (long)r; }
+
+const tl_bionic_entry tl_tab_sys[] = {
+    TL_WRAP("getprogname", b_getprogname),
+    TL_WRAP("android_get_device_api_level", b_android_get_device_api_level),
+    TL_WRAP("android_set_application_target_sdk_version", b_android_set_application_target_sdk_version),
+    TL_WRAP("android_get_application_target_sdk_version", b_android_get_application_target_sdk_version),
+    TL_WRAP("pipe2", b_pipe2), TL_WRAP("creat", b_creat),
+    TL_WRAP("mkstemp", b_mkstemp), TL_WRAP("mkstemps", b_mkstemps), TL_WRAP("mkostemp", b_mkostemp), TL_WRAP("mkostemps", b_mkostemps),
+    TL_WRAP("mkstemp64", b_mkstemp), TL_WRAP("mkdtemp", b_mkdtemp),
+    TL_WRAP("fallocate", b_fallocate), TL_WRAP("fallocate64", b_fallocate),
+    TL_WRAP("msync", b_msync), TL_WRAP("mincore", b_mincore),
+    TL_WRAP("nftw", b_nftw), TL_WRAP("nftw64", b_nftw), TL_WRAP("getpwnam", b_getpwnam),
+    TL_WRAP("strtod_l", b_strtod_l), TL_WRAP("strtof_l", b_strtof_l),
+    TL_WRAP("__gnu_strerror_r", b___gnu_strerror_r), TL_WRAP("__assert", b___assert), TL_WRAP("__fread_chk", b___fread_chk),
+    TL_DIRECT(aligned_alloc), TL_DIRECT(arc4random), TL_DIRECT(rand_r),
+    TL_WRAP("pthread_getname_np", b_pthread_getname_np), TL_WRAP("pthread_getcpuclockid", b_pthread_getcpuclockid),
+    TL_WRAP("tgkill", b_tgkill), TL_WRAP("waitid", b_waitid), TL_WRAP("setpgid", b_setpgid), TL_WRAP("unshare", b_unshare),
+    TL_WRAP("pidfd_open", b_pidfd_open), TL_WRAP("process_vm_readv", b_process_vm_readv),
+    TL_WRAP("__libc_current_sigrtmin", b___libc_current_sigrtmin), TL_WRAP("__libc_current_sigrtmax", b___libc_current_sigrtmax),
+    TL_WRAP("sigwaitinfo", b_sigwaitinfo), TL_WRAP("sigwaitinfo64", b_sigwaitinfo),
+    TL_WRAP("__cxa_thread_atexit_impl", b___cxa_thread_atexit_impl),
+    TL_DIRECT(adler32_combine), TL_DIRECT(strndup), TL_DIRECT(erff), TL_DIRECT(fabsf), TL_DIRECT(remainder), TL_DIRECT(round),
+    TL_WRAP("setsid", b_setsid), TL_WRAP("wait", b_wait), TL_WRAP("execvp", b_execvp), TL_WRAP("posix_madvise", b_posix_madvise),
+    TL_WRAP("inotify_init1", b_inotify_init1), TL_WRAP("inotify_rm_watch", b_inotify_rm_watch),
+    TL_WRAP("epoll_create", b_epoll_create), TL_WRAP("epoll_create1", b_epoll_create1), TL_WRAP("epoll_ctl", b_epoll_ctl),
+    TL_WRAP("epoll_wait", b_epoll_wait), TL_WRAP("epoll_pwait", b_epoll_pwait), TL_WRAP("eventfd", b_eventfd),
+    TL_WRAP("timerfd_create", b_timerfd_create), TL_WRAP("timerfd_settime", b_timerfd_settime), TL_WRAP("timerfd_gettime", b_timerfd_gettime),
+    TL_WRAP("chown", b_chown), TL_WRAP("lchown", b_chown), TL_WRAP("fchownat", b_fchownat), TL_WRAP("chroot", b_eperm),
+    TL_WRAP("linkat", b_eperm), TL_WRAP("setgroups", b_eperm), TL_WRAP("seteuid", b_eperm), TL_WRAP("setegid", b_eperm),
+    TL_WRAP("setreuid", b_eperm), TL_WRAP("setregid", b_eperm), TL_WRAP("getgroups", b_getgroups), TL_WRAP("getgrouplist", b_getgrouplist),
+    TL_WRAP("getlogin", b_getlogin), TL_WRAP("nice", b_nice), TL_WRAP("sched_setparam", b_ok0), TL_WRAP("sched_setscheduler", b_ok0),
+    TL_WRAP("sched_rr_get_interval", b_sched_rr_get_interval), TL_WRAP("__sched_cpualloc", b___sched_cpualloc),
+    TL_WRAP("__sched_cpufree", b___sched_cpufree), TL_WRAP("grantpt", b_eperm), TL_WRAP("unlockpt", b_eperm), TL_WRAP("ptsname", b_ptsname),
+    TL_WRAP("__get_h_errno", b___get_h_errno), TL_WRAP("getservbyname", b_getservbyname), TL_WRAP("times", b_times),
+    TL_WRAP("setpgrp", b_ok0), TL_DIRECT(getpgrp), TL_DIRECT(getpgid), TL_DIRECT(killpg), TL_DIRECT(fchdir), TL_DIRECT(abs), TL_DIRECT(wcstok),
+    TL_END
 };

@@ -18,6 +18,6 @@ cc -std=gnu11 -O2 -Wall -Wextra -Werror -I"$SRC" -o "$OUT/bionic_more_test" \
 "$OUT/bionic_more_test"
 cc -std=gnu11 -O2 -Wall -Wextra -Werror -I"$SRC" -o "$OUT/pacer_test" "$HERE/pacer_test.c"
 "$OUT/pacer_test"
-cc -std=gnu11 -O2 -Wall -Wextra -Werror -I"$SRC" -o "$OUT/bionic_sys_test" \
-    "$HERE/bionic_sys_test.c" "$SRC/husk-tl-bionic-sys.c" -lm -lpthread
-"$OUT/bionic_sys_test"
+cc -std=gnu11 -O2 -Wall -Wextra -Werror -I"$SRC" -o "$OUT/bionic_posix_test" \
+    "$HERE/bionic_posix_test.c" "$SRC/husk-tl-bionic-posix.c" -lm -lpthread
+"$OUT/bionic_posix_test"
