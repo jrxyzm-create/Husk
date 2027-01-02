@@ -1186,8 +1186,27 @@ static bool native_platform_ok_to_stub(const char *n)
         || strncmp(n, "libcore/", 8) == 0;
 }
 
+/* A Unity player run through its own Java classes (a port with a launcher of its own in front) never gets the command line
+ * tl_unity_start gives it: on an install short of address space its allocators then reserve more than there is, and it
+ * crashes. initJni is where the player reads the intent's "unity" extra, so put it there first. */
+static void unity_command_line(dvm_method *m, const jvalue *params)
+{
+    if (strcmp(m->name, "initJni") || !strstr(m->cls->name, "com/unity3d/player") || !m->nparams || !params[0].l) return;
+    const char *force = getenv("TL_UNITY_SYSTEM_ALLOCATOR");
+    if (!(force ? atoi(force) != 0 : tl_mm_address_space_short())) return;
+    dvm_method *get = dvm_find_virtual(dvm_object_class(params[0].l), "getIntent", "()Landroid/content/Intent;");
+    jvalue intent; intent.l = NULL;
+    if (!get || !dvm_call(get, params[0].l, NULL, &intent) || !intent.l) { tl_jni_clear(); return; }
+    dvm_method *put = dvm_find_virtual(dvm_object_class(intent.l), "putExtra", "(Ljava/lang/String;Ljava/lang/String;)Landroid/content/Intent;");
+    jvalue args[2], out;
+    args[0].l = tl_jni_new_string("unity"); args[1].l = tl_jni_new_string("-systemallocator");
+    if (put && dvm_call(put, intent.l, args, &out)) tl_log_line("unity: command line \"-systemallocator\" (the Java player: malloc for the engine's memory)");
+    else tl_jni_clear();
+}
+
 static bool call_native(dvm_method *m, jobj *self, const jvalue *params, jvalue *ret)
 {
+    unity_command_line(m, params);
     if (m->intrinsic) return m->intrinsic(self, params, ret);
     void *fn = find_jni(m);
     if (!fn) {
