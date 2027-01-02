@@ -46,6 +46,7 @@ struct SettingsTab: View {
 
                 Section("General") {
                     row(PerformanceSettings(), "speedometer", .orange, "Performance", "Renderer, sound")
+                    row(StorageSettings(), "internaldrive.fill", .green, "Storage", "Delete unnecessary files")
                     row(FontSettings(), "textformat", .indigo, "Fonts", "Chinese, Japanese and Korean text")
                     row(FAQTab(), "questionmark.circle.fill", .teal, "Help", "Answers to common problems")
                     row(AboutSettings(), "info.circle.fill", .gray, "About Husk", "Version \(Bundle.main.version) · \(Bundle.main.commit)")

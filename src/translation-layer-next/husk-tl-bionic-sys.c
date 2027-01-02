@@ -11,7 +11,10 @@
 #define _DARWIN_C_SOURCE
 #endif
 #include <errno.h>
+#include <math.h>
+#include <pthread.h>
 #include <stdint.h>
+#include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
 #include <sys/uio.h>
@@ -103,7 +106,95 @@ static int b_isfinitef(float x) { return __builtin_isfinite(x); }
 static int b_isnormal(double x) { return __builtin_isnormal(x); }
 static int b_isnormalf(float x) { return __builtin_isnormal(x); }
 
+/* mkstemp and mkstemps on the guest's own open, which translates its paths. Flags are Linux's: O_RDWR|O_CREAT|O_EXCL. */
+static int b_mkstemps(char *tmpl, int suffix)
+{
+    static const char set[] = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+    int (*open_)(const char *, int, unsigned) = (int (*)(const char *, int, unsigned))tl_bionic_find("open");
+    size_t n = tmpl ? strlen(tmpl) : 0;
+    if (suffix < 0 || n < (size_t)suffix + 6 || memcmp(tmpl + n - suffix - 6, "XXXXXX", 6)) { tl_set_guest_errno(G_EINVAL); return -1; }
+    if (!open_) return unsupported();
+    char *x = tmpl + n - suffix - 6;
+    for (int tries = 0; tries < 100; tries++) {
+        for (int i = 0; i < 6; i++) x[i] = set[arc4random_uniform(sizeof(set) - 1)];
+        int fd = open_(tmpl, 2 | 0x40 | 0x80, 0600);
+        if (fd >= 0) return fd;
+    }
+    return -1;   /* the last open set the guest's errno */
+}
+static int b_mkstemp(char *tmpl) { return b_mkstemps(tmpl, 0); }
+
+/* nftw over the guest's opendir, readdir and stat, so paths are translated and the callback gets the guest's struct stat.
+ * st_mode is at byte 16 of aarch64's struct stat; d_type at 18 and d_name at 19 of bionic's dirent. FTW_MOUNT is ignored
+ * and FTW_CHDIR refused. */
+enum { G_FTW_F, G_FTW_D, G_FTW_DNR, G_FTW_DP, G_FTW_NS, G_FTW_SL, G_FTW_SLN };
+typedef struct { int base, level; } g_ftw;
+typedef int (*g_ftw_fn)(const char *, const void *, int, g_ftw *);
+static int walk(char *path, size_t cap, g_ftw at, g_ftw_fn fn, int flags)
+{
+    int (*st)(const char *, void *) = (int (*)(const char *, void *))tl_bionic_find(flags & 1 ? "lstat" : "stat");
+    void *(*opendir_)(const char *) = (void *(*)(const char *))tl_bionic_find("opendir");
+    uint8_t *(*readdir_)(void *) = (uint8_t *(*)(void *))tl_bionic_find("readdir");
+    int (*closedir_)(void *) = (int (*)(void *))tl_bionic_find("closedir");
+    if (!st || !opendir_ || !readdir_ || !closedir_) return unsupported();
+    uint64_t info[32] = { 0 };
+    if (st(path, info)) {
+        if (!at.level) return -1;
+        return fn(path, info, G_FTW_NS, &at);
+    }
+    uint32_t mode;
+    memcpy(&mode, (uint8_t *)info + 16, sizeof(mode));
+    if ((mode & 0170000) == 0120000) return fn(path, info, G_FTW_SL, &at);
+    if ((mode & 0170000) != 0040000) return fn(path, info, G_FTW_F, &at);
+    void *dir = opendir_(path);
+    if (!dir) return fn(path, info, G_FTW_DNR, &at);
+    int r = 0;
+    if (!(flags & 4)) r = fn(path, info, G_FTW_D, &at);
+    size_t n = strlen(path);
+    for (uint8_t *e; !r && (e = readdir_(dir));) {
+        const char *name = (const char *)e + 19;
+        if (!strcmp(name, ".") || !strcmp(name, "..")) continue;
+        int slash = n && path[n - 1] != '/';
+        if (n + slash + strlen(name) + 1 > cap) continue;
+        snprintf(path + n, cap - n, "%s%s", slash ? "/" : "", name);
+        r = walk(path, cap, (g_ftw){ (int)n + slash, at.level + 1 }, fn, flags);
+        path[n] = 0;
+    }
+    closedir_(dir);
+    if (!r && (flags & 4)) r = fn(path, info, G_FTW_DP, &at);
+    return r;
+}
+static int b_nftw(const char *root, g_ftw_fn fn, int fds, int flags)
+{
+    (void)fds;
+    if (!root || !fn || strlen(root) >= 4096 || (flags & 8)) { tl_set_guest_errno(G_EINVAL); return -1; }
+    char path[4096];
+    snprintf(path, sizeof(path), "%s", root);
+    const char *slash = strrchr(path, '/');
+    return walk(path, sizeof(path), (g_ftw){ slash && slash[1] ? (int)(slash + 1 - path) : 0, 0 }, fn, flags);
+}
+
+static size_t b_fread_chk(void *buf, size_t size, size_t count, void *stream, size_t room)
+{
+    size_t (*read_)(void *, size_t, size_t, void *) = (size_t (*)(void *, size_t, size_t, void *))tl_bionic_find("fread");
+    size_t total;
+    if (__builtin_mul_overflow(size, count, &total) || total > room) abort();   /* as bionic: a buffer overflow stops */
+    return read_ ? read_(buf, size, count, stream) : 0;
+}
+static int b_device_api_level(void)
+{
+    int (*get)(const char *, char *) = (int (*)(const char *, char *))tl_bionic_find("__system_property_get");
+    char value[92] = { 0 };
+    return get && get("ro.build.version.sdk", value) > 0 ? atoi(value) : -1;
+}
+static int b_getcpuclockid(long thread, int *clock) { (void)thread; (void)clock; return G_ENOSYS; }
+
 const tl_bionic_entry tl_tab_posix[] = {
+    TL_WRAP("mkstemp", b_mkstemp), TL_WRAP("mkstemps", b_mkstemps), TL_WRAP("nftw", b_nftw), TL_WRAP("nftw64", b_nftw),
+    TL_WRAP("__fread_chk", b_fread_chk), TL_WRAP("android_get_device_api_level", b_device_api_level),
+    TL_WRAP("pthread_getcpuclockid", b_getcpuclockid), TL_DIRECT(pthread_getname_np),
+    TL_DIRECT(arc4random), TL_DIRECT(abs), TL_DIRECT(round), TL_DIRECT(remainder),
+    TL_WRAP("execvp", unsupported), TL_WRAP("process_vm_readv", unsupported),
     TL_WRAP("futimesat", b_futimesat), TL_WRAP("futimes", b_futimes), TL_WRAP("lutimes", b_lutimes),
     TL_WRAP("pselect", b_pselect), TL_WRAP("pselect64", b_pselect),
     TL_WRAP("sem_clockwait", b_sem_clockwait), TL_WRAP("sem_timedwait_monotonic_np", b_sem_timedwait_monotonic),

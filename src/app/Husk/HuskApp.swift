@@ -80,6 +80,7 @@ struct HuskApp: App {
         }
         // Copies of shared APKs that were never placed.
         IncomingFiles.clearLeftovers()
+        _ = StorageCleanup.launched   // set now: cleaning spares what is newer
 
         // Game controllers, for the games the native runtime runs.
         Task { @MainActor in HuskGamepads.shared.start() }
