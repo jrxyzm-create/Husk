@@ -11,6 +11,9 @@
 #define _DARWIN_C_SOURCE
 #endif
 #include <errno.h>
+#include <search.h>
+#include <sys/times.h>
+#include <wctype.h>
 #include <math.h>
 #include <pthread.h>
 #include <stdint.h>
@@ -189,7 +192,18 @@ static int b_device_api_level(void)
 }
 static int b_getcpuclockid(long thread, int *clock) { (void)thread; (void)clock; return G_ENOSYS; }
 
+static int b_getprotocol(const void *attr, int *protocol) { (void)attr; if (protocol) *protocol = 0; return 0; }
+static int b_backtrace(void **frames, int n) { (void)frames; (void)n; return 0; }   /* no unwinder for guest frames: none found */
+
 const tl_bionic_entry tl_tab_posix[] = {
+    TL_DIRECT(strndup), TL_DIRECT(rand_r), TL_DIRECT(aligned_alloc), TL_DIRECT(wcstok), TL_DIRECT(iswgraph),
+    TL_DIRECT(wctrans), TL_DIRECT(towctrans), TL_DIRECT(getsubopt), TL_DIRECT(times), TL_DIRECT(getpgrp), TL_DIRECT(getpgid),
+    TL_DIRECT(hcreate), TL_DIRECT(hsearch), TL_DIRECT(hdestroy), TL_DIRECT(fabsf), TL_DIRECT(erff),
+    TL_WRAP("pthread_mutexattr_getprotocol", b_getprotocol), TL_WRAP("backtrace", b_backtrace),
+    TL_WRAP("sched_setscheduler", accepted), TL_WRAP("sched_setparam", accepted), TL_WRAP("nice", accepted),
+    TL_WRAP("chown", unsupported), TL_WRAP("lchown", unsupported), TL_WRAP("fchownat", unsupported), TL_WRAP("chroot", unsupported),
+    TL_WRAP("setsid", unsupported), TL_WRAP("setpgid", unsupported), TL_WRAP("seteuid", unsupported), TL_WRAP("setegid", unsupported),
+    TL_WRAP("setreuid", unsupported), TL_WRAP("setregid", unsupported), TL_WRAP("setgroups", unsupported), TL_WRAP("unshare", unsupported),
     TL_WRAP("mkstemp", b_mkstemp), TL_WRAP("mkstemps", b_mkstemps), TL_WRAP("nftw", b_nftw), TL_WRAP("nftw64", b_nftw),
     TL_WRAP("__fread_chk", b_fread_chk), TL_WRAP("android_get_device_api_level", b_device_api_level),
     TL_WRAP("pthread_getcpuclockid", b_getcpuclockid), TL_DIRECT(pthread_getname_np),

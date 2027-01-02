@@ -25,6 +25,8 @@ settings:
     # The guest framebuffer path is latency-sensitive and the JIT path is
     # timing-sensitive; never let a debug build of the display loop mislead us.
     SWIFT_OPTIMIZATION_LEVEL: "-O"
+    # The same for C: the Java interpreter and the shims run on every frame (Xcode's default for Release favours size).
+    GCC_OPTIMIZATION_LEVEL: "2"
 
 targets:
   Husk:

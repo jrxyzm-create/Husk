@@ -826,6 +826,8 @@ NAT(Thread_nativeCreate)
        only a few GiB (Flutter's heap reservation and TikTok's many threads used it up: OutOfMemoryError: pthread_create). When it is
        refused, a smaller stack, and the same for the threads after it; dvm_call's overflow check goes by the thread's real stack. */
     static _Atomic size_t stack = 32u << 20;
+    /* short of address space (no extended-virtual-addressing): half that, before a refusal forces it */
+    if (tl_mm_address_space_short() && atomic_load(&stack) > (16u << 20)) atomic_store(&stack, 16u << 20);
     int rc;
     for (;;) {
         size_t sz = atomic_load(&stack);

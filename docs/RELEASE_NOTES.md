@@ -8,6 +8,7 @@ Unofficial fork of [Husk](https://github.com/Leviidev/Husk) 3.5.1 by Leviidev an
 - The file picker no longer cancels its own newer request, and waits for the screen to be free before showing
 - Per-game settings: 30 FPS limit (OpenGL ES games) and launch arguments (SDL games)
 - Split Unity and Flutter apps on the Java path stay on OpenGL ES
+- On an iOS memory warning Husk returns free memory at once; Java threads take less address space where it is scarce; C code is built for speed.
 - Settings > Storage shows what takes space and deletes leftover copies and failed imports.
 - Unity games that run through their own Java launcher now get the low-address-space memory setting too (Nine Sols crashed on a 512 MB reservation).
 - .NET/Xamarin ports that start the game in a second process (Celeste) no longer stop on `mono/android/Runtime.register`.

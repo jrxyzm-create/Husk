@@ -1,5 +1,7 @@
 // SPDX-License-Identifier: GPL-2.0-or-later
 import SwiftUI
+import Darwin
+import UIKit
 
 /// Which way the app may turn. The app follows the device, except while a landscape game is on screen:
 /// Geometry Dash is a landscape game, and a fixed-size surface cannot follow a rotation.
@@ -81,6 +83,15 @@ struct HuskApp: App {
         // Copies of shared APKs that were never placed.
         IncomingFiles.clearLeftovers()
         _ = StorageCleanup.launched   // set now: cleaning spares what is newer
+
+        // iOS asks for memory back before it ends an app: hand the allocator's free pages to the system at once.
+        _ = NotificationCenter.default.addObserver(forName: UIApplication.didReceiveMemoryWarningNotification,
+                                                   object: nil, queue: nil) { _ in
+            DispatchQueue.global(qos: .userInitiated).async {
+                let freed = malloc_zone_pressure_relief(nil, 0)
+                HuskLog.log("memory", "warning from iOS: returned \(freed >> 20) MiB of free allocator pages")
+            }
+        }
 
         // Game controllers, for the games the native runtime runs.
         Task { @MainActor in HuskGamepads.shared.start() }
